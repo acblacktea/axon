@@ -66,8 +66,14 @@ class WsMessageAssembler {
   // non-final fragments would otherwise grow the buffer without limit, which
   // is a trivial way to exhaust memory on a process that must not die.
   // Exceeding it is a protocol error, not a reallocation.
-  explicit WsMessageAssembler(std::size_t max_message_size = 8u << 20)
-      : max_message_size_(max_message_size) {}
+  //
+  // `tail_padding` is how many readable bytes a reassembled message is
+  // guaranteed to have past its end -- the same promise the receive buffer
+  // makes for single-frame messages, so a consumer can overread (simdjson does)
+  // without caring which path the message took.
+  explicit WsMessageAssembler(std::size_t max_message_size = 8u << 20,
+                              std::size_t tail_padding = 0)
+      : max_message_size_(max_message_size), tail_padding_(tail_padding) {}
 
   // Reserve the reassembly buffer up front so a fragmented message does not
   // allocate on the hot path. Optional -- without it the first fragmented
@@ -80,11 +86,16 @@ class WsMessageAssembler {
   // True while a fragmented message is partially assembled.
   bool in_fragmented_message() const noexcept { return fragment_open_; }
 
-  std::size_t buffered_bytes() const noexcept { return reassembly_.size(); }
+  // Bytes of the partially assembled message. Zero between messages, even
+  // though the buffer still holds the last completed one plus its padding.
+  std::size_t buffered_bytes() const noexcept {
+    return fragment_open_ ? reassembly_.size() : 0;
+  }
 
-  // Number of messages that had to be reassembled from multiple frames. If
-  // this is climbing in production the receive buffer is probably too small,
-  // since it is the socket read size that decides where fragments land.
+  // Number of messages that had to be reassembled from multiple frames. Only
+  // the SENDER decides to fragment -- how much we read per syscall has no
+  // bearing on it -- so a climbing count means the exchange is fragmenting,
+  // and every such message pays a copy into the reassembly buffer.
   std::uint64_t fragmented_messages() const noexcept {
     return fragmented_messages_;
   }
@@ -99,6 +110,7 @@ class WsMessageAssembler {
 
   std::vector<std::byte> reassembly_;
   std::size_t max_message_size_;
+  std::size_t tail_padding_;
   WsOpcode fragment_opcode_ = WsOpcode::kBinary;
   bool fragment_open_ = false;
   std::uint64_t fragmented_messages_ = 0;

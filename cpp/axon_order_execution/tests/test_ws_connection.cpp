@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "axon/core/clock.h"
+#include "axon/exchanges/common/json_padding.h"
 #include "ws_test_server.h"
 
 using namespace axon;
@@ -41,8 +42,8 @@ struct Recorder {
 
 // Polls until `done` or the deadline. Everything here is non-blocking, so a
 // busy loop is exactly how it is meant to be driven.
-template <typename Predicate>
-bool pump_until(net::WsConnection& conn, Recorder& rec, Predicate done,
+template <typename Handler, typename Predicate>
+bool pump_until(net::WsConnection& conn, Handler& rec, Predicate done,
                 int timeout_ms = 5000) {
   const auto deadline =
       std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -360,14 +361,19 @@ TEST(WsConnection, CloseHandshakeIsOrderly) {
 }
 
 TEST(WsConnection, SendBackpressureIsReportedNotFatal) {
-  // A full send buffer is backpressure, not an error: the caller must decide
+  // A stalled peer is backpressure, not an error: the caller must decide
   // whether to retry or drop. Growing the buffer would defer the problem to
   // the worst possible moment.
-  WsTestServer server;
+  //
+  // This polls between sends on purpose. With TLS on, every flush moves the
+  // queued plaintext into OpenSSL's write BIO, which is unbounded -- a bound
+  // that only looked at the plaintext buffer would never trip here, and the
+  // backlog would grow without limit behind the stalled socket.
+  WsTestServer server({.stall_after_handshake = true});
   net::TlsContext ctx = trusting_context(server);
 
   net::WsConnectionConfig cfg = config_for(server);
-  cfg.tx_buffer_bytes = 4096;
+  cfg.tx_buffer_bytes = 16 * 1024;
 
   net::WsConnection conn;
   Recorder rec;
@@ -375,18 +381,85 @@ TEST(WsConnection, SendBackpressureIsReportedNotFatal) {
   ASSERT_TRUE(pump_until(conn, rec, [&] { return rec.opened; }))
       << conn.last_error();
 
+  // Loopback kernel buffers absorb a few MiB before the socket blocks; cap
+  // the attempt far above that so a missing bound fails instead of hanging.
   const std::string chunk(1024, 'y');
-  int refused = 0;
-  for (int i = 0; i < 64; ++i) {
-    if (!conn.send_text(chunk)) {
-      ++refused;
-    }
+  constexpr int kMaxSends = 256 * 1024;  // 256 MiB
+  bool refused = false;
+  for (int i = 0; i < kMaxSends && !refused; ++i) {
+    refused = !conn.send_text(chunk);
+    ASSERT_TRUE(conn.poll(rec)) << conn.last_error();
   }
-  EXPECT_GT(refused, 0) << "a 4 KiB buffer should have refused something";
+
+  ASSERT_TRUE(refused) << "a stalled peer must eventually refuse sends";
   EXPECT_GT(conn.stats().send_backpressure_events, 0u);
+  EXPECT_LE(conn.unsent_bytes(), cfg.tx_buffer_bytes)
+      << "the outbound backlog must stay bounded by tx_buffer_bytes";
   // And the connection must still be usable afterwards.
   EXPECT_EQ(conn.state(), net::WsConnectionState::kOpen);
   EXPECT_TRUE(rec.errors.empty());
+  // A control frame is still accepted under backpressure: a refused pong
+  // gets the connection dropped by the exchange.
+  EXPECT_TRUE(conn.send_ping());
+}
+
+TEST(WsConnection, SendWritesToTheSocketWithoutWaitingForPoll) {
+  // The engine loop polls every session in turn. A frame left queued until
+  // its session's next poll waits behind every other session's feed burst,
+  // which is exactly the tail latency the engine exists to avoid.
+  WsTestServer server;
+  net::TlsContext ctx = trusting_context(server);
+
+  net::WsConnection conn;
+  Recorder rec;
+  conn.connect(config_for(server), &ctx);
+  ASSERT_TRUE(pump_until(conn, rec, [&] { return rec.opened; }))
+      << conn.last_error();
+
+  const std::uint64_t before = conn.stats().bytes_sent;
+  ASSERT_TRUE(conn.send_text(R"({"op":"order"})"));
+  // No poll() in between.
+  EXPECT_GT(conn.stats().bytes_sent, before)
+      << "send_text must hand the frame to the kernel immediately";
+  EXPECT_EQ(conn.unsent_bytes(), 0u);
+
+  // And it still round-trips normally.
+  ASSERT_TRUE(pump_until(conn, rec, [&] { return !rec.messages.empty(); }))
+      << conn.last_error();
+  EXPECT_EQ(rec.messages.front(), R"({"op":"order"})");
+}
+
+TEST(WsConnection, ProtocolViolationSendsACloseFrameBeforeFailing) {
+  // A server frame with the MASK bit set is a protocol violation. The client
+  // must tell the peer why (close 1002) and THEN fail. Doing it the other way
+  // round turns close() into a no-op, because it only acts in kOpen.
+  std::string masked_frame;
+  masked_frame += static_cast<char>(0x81);         // FIN + text
+  masked_frame += static_cast<char>(0x80 | 0x02);  // MASK + length 2
+  masked_frame += std::string("\x01\x02\x03\x04", 4);
+  masked_frame += "hi";
+  WsTestServer server({.raw_greeting = masked_frame});
+  net::TlsContext ctx = trusting_context(server);
+
+  net::WsConnection conn;
+  Recorder rec;
+  conn.connect(config_for(server), &ctx);
+  pump_until(conn, rec, [&] { return !rec.errors.empty(); });
+
+  ASSERT_FALSE(rec.errors.empty());
+  EXPECT_EQ(conn.state(), net::WsConnectionState::kFailed);
+  EXPECT_NE(conn.last_error().find("masked"), std::string::npos)
+      << conn.last_error();
+  EXPECT_TRUE(rec.messages.empty());
+
+  // Wait on the server, which reads on its own thread.
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!server.saw_close() && std::chrono::steady_clock::now() < deadline) {
+    core::cpu_pause();
+  }
+  EXPECT_TRUE(server.saw_close())
+      << "the peer must receive our close frame before we give up";
 }
 
 TEST(WsConnection, ConnectionRefusedIsReported) {
@@ -419,4 +492,75 @@ TEST(WsConnection, ReceiveBufferIsPaddedForTheJsonParser) {
   ASSERT_TRUE(pump_until(conn, rec, [&] { return !rec.messages.empty(); }))
       << conn.last_error();
   EXPECT_EQ(rec.messages.front(), R"({"a":1})");
+}
+
+namespace {
+
+// Reads the padding past every message the way simdjson does. Under ASan a
+// message whose padding runs off the end of its allocation is a
+// heap-buffer-overflow right here; without ASan the checksum just keeps the
+// reads from being optimised away.
+struct PaddingProbe : Recorder {
+  std::size_t count = 0;
+  std::uint64_t checksum = 0;
+
+  void on_message(const std::byte* data, std::size_t len, net::WsOpcode op) {
+    const volatile std::byte* p = data;
+    for (std::size_t i = 0; i < len + net::kJsonParserPadding; ++i) {
+      checksum += static_cast<std::uint8_t>(p[i]);
+    }
+    ++count;
+    Recorder::on_message(data, len, op);
+  }
+};
+
+}  // namespace
+
+TEST(WsConnection, PaddingSurvivesAMessageEndingAtTheLastByteOfTheBuffer) {
+  // The padding must be a reserve that socket reads never write into. If it
+  // were merely extra capacity, a burst that fills the receive buffer to its
+  // last byte would leave the final message with nothing after it, and the
+  // parser's overread would leave the allocation. A small buffer and a long
+  // burst of ~100-byte frames makes that land many times over.
+  const std::string msg = R"({"e":"ORDER_TRADE_UPDATE","o":{"s":"BTCUSDT","c":")" +
+                          std::string(40, 'x') + R"(","q":"0.001"}})";
+  constexpr std::size_t kRepeat = 4000;
+  WsTestServer server({.greeting = msg, .greeting_repeat = kRepeat});
+  net::TlsContext ctx = trusting_context(server);
+
+  net::WsConnectionConfig cfg = config_for(server);
+  cfg.rx_buffer_bytes = 8 * 1024;
+
+  net::WsConnection conn;
+  PaddingProbe probe;
+  conn.connect(cfg, &ctx);
+  ASSERT_TRUE(pump_until(conn, probe, [&] { return probe.count >= kRepeat; }, 15000))
+      << conn.last_error() << " count=" << probe.count
+      << " state=" << net::to_string(conn.state())
+      << " bytes_received=" << conn.stats().bytes_received
+      << " msgs=" << conn.stats().messages_received;
+  EXPECT_EQ(probe.count, kRepeat);
+  EXPECT_EQ(probe.messages.back(), msg);
+  EXPECT_TRUE(probe.errors.empty());
+}
+
+TEST(WsConnection, AFrameLargerThanTheReceiveBufferFailsInsteadOfHanging) {
+  // The flip side of tolerating a full buffer: when the buffer is full of ONE
+  // incomplete frame, no read can ever finish it. That must fail the
+  // connection with a legible reason, not wait forever.
+  WsTestServer server({.greeting = std::string(32 * 1024, 'z')});
+  net::TlsContext ctx = trusting_context(server);
+
+  net::WsConnectionConfig cfg = config_for(server);
+  cfg.rx_buffer_bytes = 8 * 1024;
+
+  net::WsConnection conn;
+  Recorder rec;
+  conn.connect(cfg, &ctx);
+  pump_until(conn, rec, [&] { return !rec.errors.empty(); });
+
+  EXPECT_TRUE(rec.messages.empty());
+  EXPECT_EQ(conn.state(), net::WsConnectionState::kFailed);
+  EXPECT_NE(conn.last_error().find("exceeds rx_buffer_bytes"), std::string::npos)
+      << conn.last_error();
 }

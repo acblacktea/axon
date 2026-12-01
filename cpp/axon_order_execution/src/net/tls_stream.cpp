@@ -370,6 +370,10 @@ bool TlsStream::has_encrypted_pending() const noexcept {
   return wbio_ != nullptr && BIO_ctrl_pending(wbio_) > 0;
 }
 
+std::size_t TlsStream::encrypted_pending_bytes() const noexcept {
+  return wbio_ != nullptr ? BIO_ctrl_pending(wbio_) : 0;
+}
+
 IoResult TlsStream::read_plaintext(void* out, std::size_t cap) noexcept {
   if (ssl_ == nullptr || cap == 0) {
     return would_block();

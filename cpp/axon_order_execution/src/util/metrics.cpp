@@ -45,6 +45,7 @@ struct MetricsClient::Impl {
 
   prometheus::Family<prometheus::Gauge>* ws_connected = nullptr;
   prometheus::Family<prometheus::Counter>* ws_reconnect = nullptr;
+  prometheus::Family<prometheus::Counter>* ws_send_backpressure = nullptr;
   prometheus::Family<prometheus::Counter>* ws_heartbeat_miss = nullptr;
   prometheus::Family<prometheus::Histogram>* ws_message_age = nullptr;
 
@@ -82,6 +83,11 @@ struct MetricsClient::Impl {
                         .Name("axon_ws_reconnect_total")
                         .Help("WebSocket reconnection attempts")
                         .Register(*registry);
+    ws_send_backpressure =
+        &prometheus::BuildCounter()
+             .Name("axon_ws_send_backpressure_total")
+             .Help("WebSocket sends refused because the outbound backlog was full")
+             .Register(*registry);
     ws_heartbeat_miss = &prometheus::BuildCounter()
                              .Name("axon_ws_heartbeat_miss_total")
                              .Help("Heartbeats that detected a broken connection")
@@ -223,6 +229,11 @@ void MetricsClient::set_ws_connected(const std::string& exchange, bool connected
 void MetricsClient::inc_ws_reconnect(const std::string& exchange) {
   AXON_GUARD();
   impl_->ws_reconnect->Add({{"exchange", exchange}}).Increment();
+}
+
+void MetricsClient::inc_ws_send_backpressure(const std::string& exchange) {
+  AXON_GUARD();
+  impl_->ws_send_backpressure->Add({{"exchange", exchange}}).Increment();
 }
 
 void MetricsClient::inc_ws_heartbeat_miss(const std::string& exchange) {

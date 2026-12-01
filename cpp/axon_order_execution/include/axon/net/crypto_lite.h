@@ -17,7 +17,7 @@
 // as a fixed transformation to prove the peer understood the WebSocket
 // protocol, not to authenticate anything. Its collision weakness is
 // irrelevant to that. Do not reach for this function for anything else --
-// request signing uses HMAC-SHA256 from OpenSSL.
+// request signing uses hmac_sha256() below.
 
 #pragma once
 

@@ -44,13 +44,17 @@ void WsConnection::connect(const WsConnectionConfig& config,
 
   // The receive buffer carries simdjson's padding on top of its usable size,
   // so an exchange parser can work straight out of it without a copy.
-  rx_ = ByteBuffer(config_.rx_buffer_bytes + kJsonParserPadding);
+  // The padding is a TAIL RESERVE, not extra capacity: socket reads never
+  // write into it, so a message ending at the very last usable byte still has
+  // kJsonParserPadding owned bytes after it.
+  rx_ = ByteBuffer(config_.rx_buffer_bytes, kJsonParserPadding);
   tx_ = ByteBuffer(config_.tx_buffer_bytes);
   if (config_.use_tls) {
     cipher_rx_ = ByteBuffer(config_.rx_buffer_bytes);
     cipher_tx_ = ByteBuffer(config_.tx_buffer_bytes);
   }
-  assembler_ = WsMessageAssembler(config_.max_message_bytes);
+  // Reassembled messages get the same padding guarantee as single frames.
+  assembler_ = WsMessageAssembler(config_.max_message_bytes, kJsonParserPadding);
 
   WsHandshakeRequest request;
   // Host must carry the port when it is not the scheme default, or an exchange
@@ -89,9 +93,27 @@ void WsConnection::abort() noexcept {
 }
 
 // ---------------------------------------------------------------------------
+std::size_t WsConnection::unsent_bytes() const noexcept {
+  return tx_.readable_size() + cipher_tx_.readable_size() +
+         tls_.encrypted_pending_bytes();
+}
+
 bool WsConnection::queue_frame(WsOpcode opcode, const void* payload,
                                std::size_t len) {
   const std::size_t needed = ws_header_size(len, /*masked=*/true) + len;
+
+  // Bound the WHOLE outbound backlog, not just tx_. With TLS on, flush_tx()
+  // moves tx_ into OpenSSL's write BIO immediately, and that BIO is unbounded:
+  // checking tx_ alone, a stalled socket would let orders pile up there
+  // without limit, each one older than the last by the time it leaves. Control
+  // frames are exempt -- they are tiny, and a pong refused for backpressure
+  // gets the connection dropped by the exchange.
+  if (!is_control_opcode(opcode) &&
+      unsent_bytes() + needed > config_.tx_buffer_bytes) {
+    ++stats_.send_backpressure_events;
+    return false;
+  }
+
   if (!tx_.ensure_writable(needed)) {
     // Backpressure, not an error: the caller decides whether to retry or drop.
     // Growing the buffer here would defer the problem and hide it.
@@ -110,6 +132,17 @@ bool WsConnection::queue_frame(WsOpcode opcode, const void* payload,
   return true;
 }
 
+// Every send flushes immediately rather than waiting for the next poll(). The
+// engine loop polls every session in turn, so a frame left in tx_ waits for
+// the rest of this iteration and every session ahead of it in the next -- a
+// burst on another exchange's feed lands directly in this order's latency.
+//
+// The flush result is deliberately NOT the return value. Once the frame is
+// queued some of it may already be in the kernel, so reporting false would
+// tell the EMS "not sent" about an order the exchange may receive -- and a
+// strategy's natural reaction to "not sent" is to send it again. A flush
+// failure marks the connection failed; the next poll() reports it, and the
+// order resolves through its timeout like any other lost reply.
 bool WsConnection::send_text(std::string_view text) {
   if (state_ != WsConnectionState::kOpen) {
     return false;
@@ -118,6 +151,7 @@ bool WsConnection::send_text(std::string_view text) {
     return false;
   }
   ++stats_.messages_sent;
+  static_cast<void>(flush_tx());
   return true;
 }
 
@@ -129,6 +163,7 @@ bool WsConnection::send_binary(const void* data, std::size_t len) {
     return false;
   }
   ++stats_.messages_sent;
+  static_cast<void>(flush_tx());
   return true;
 }
 
@@ -140,6 +175,7 @@ bool WsConnection::send_ping() {
     return false;
   }
   ++stats_.pings_sent;
+  static_cast<void>(flush_tx());
   return true;
 }
 
@@ -150,7 +186,13 @@ void WsConnection::close(WsCloseCode code, std::string_view reason) {
   std::byte payload[kMaxControlPayload];
   const std::size_t n =
       ws_build_close_payload(payload, sizeof(payload), code, reason);
-  queue_frame(WsOpcode::kClose, payload, n);
+  if (!queue_frame(WsOpcode::kClose, payload, n)) {
+    // No room for even a control frame: tx_ is full of data the socket is not
+    // taking. Waiting in kClosing for it to drain could take forever, so give
+    // up on the orderly close.
+    fail("could not queue close frame: send buffer full");
+    return;
+  }
   state_ = WsConnectionState::kClosing;
   static_cast<void>(pump_io());
 }
@@ -223,11 +265,16 @@ bool WsConnection::flush_tx() {
 }
 
 bool WsConnection::fill_rx() {
+  // A FULL rx_ IS NOT AN ERROR HERE. It usually holds complete frames that
+  // simply have not been dispatched yet -- a burst larger than the free space.
+  // Stop reading and let the decoder drain it; the rest waits in the kernel
+  // (or inside TLS) for the next poll. Only the decoder can tell "full of
+  // undispatched frames" from "one frame bigger than the buffer", so that
+  // failure is raised there (see rx_is_wedged()).
   if (!config_.use_tls) {
     for (;;) {
-      if (!rx_.ensure_writable(4096)) {
-        fail("receive buffer full: a message exceeds rx_buffer_bytes");
-        return false;
+      if (!rx_room()) {
+        return true;
       }
       const IoResult r = socket_.read(rx_.writable(), rx_.writable_size());
       if (r.status == IoStatus::kWouldBlock) {
@@ -246,10 +293,13 @@ bool WsConnection::fill_rx() {
     }
   }
 
-  // Socket -> ciphertext staging -> TLS.
+  // Socket -> ciphertext staging -> TLS. Skipped while rx_ has no room: TLS's
+  // read BIO is unbounded, so pulling from the socket now would only move the
+  // backlog out of the kernel, where it pushes back on the sender, into
+  // memory, where it does not.
   bool peer_closed = false;
   for (;;) {
-    if (!cipher_rx_.ensure_writable(4096)) {
+    if (!rx_room() || !cipher_rx_.ensure_writable(4096)) {
       break;
     }
     const IoResult r =
@@ -282,9 +332,8 @@ bool WsConnection::fill_rx() {
   // SSL_read would drive the handshake itself, which handshake() already does.
   if (tls_.established()) {
     for (;;) {
-      if (!rx_.ensure_writable(4096)) {
-        fail("receive buffer full: a message exceeds rx_buffer_bytes");
-        return false;
+      if (!rx_room()) {
+        break;
       }
       const IoResult p = tls_.read_plaintext(rx_.writable(), rx_.writable_size());
       if (p.status == IoStatus::kWouldBlock) {
@@ -307,6 +356,19 @@ bool WsConnection::fill_rx() {
     return false;
   }
   return true;
+}
+
+bool WsConnection::rx_room() noexcept {
+  // Compact only when the tail is short, so a steady stream of small reads
+  // does not memmove on every call.
+  static_cast<void>(rx_.ensure_writable(4096));
+  return rx_.writable_size() > 0;
+}
+
+bool WsConnection::rx_is_wedged() const noexcept {
+  // Every byte of the buffer is one frame still waiting for its end: no read
+  // can ever complete it.
+  return rx_.readable_size() == rx_.capacity();
 }
 
 bool WsConnection::pump_io() {

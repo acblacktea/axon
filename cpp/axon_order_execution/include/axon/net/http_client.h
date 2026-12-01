@@ -1,8 +1,9 @@
 // Non-blocking HTTP/1.1 client over the same TLS stream the WebSocket uses.
 //
-// Replaces util/http.py. Needed for three things the WebSocket cannot do:
-// Binance's listenKey, order entry on the three perpetual exchanges, and every
-// reconciliation snapshot.
+// Replaces util/http.py. Needed for what the WebSocket cannot do: Binance's
+// listenKey, position refreshes, and every reconciliation snapshot. NOT order
+// entry -- every order, cancel and modify goes over an authenticated
+// WebSocket, so nothing this client does is on the critical path.
 //
 // ASYNC BY SUBMISSION, not by coroutine. submit() queues a request and returns
 // an id; poll() drives the sockets and invokes the completion callback when a
@@ -12,7 +13,7 @@
 //
 // CONNECTIONS ARE KEPT ALIVE, one per host. This is worth more than it looks:
 // a fresh TLS handshake costs two extra round trips, so a per-request
-// connection would triple the latency of every order on the perp exchanges.
+// connection would triple the latency of every snapshot.
 // HTTP/1.1 without pipelining means one request in flight per connection, so
 // the pool holds several per host.
 //

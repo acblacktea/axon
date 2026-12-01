@@ -265,3 +265,32 @@ TEST(WsAssembler, SurvivesManyMessagesWithoutGrowing) {
   EXPECT_EQ(a.fragmented_messages(), 0u);
   EXPECT_EQ(a.buffered_bytes(), 0u);
 }
+
+TEST(WsAssembler, ReassembledMessageCarriesTailPadding) {
+  // A single-frame message is padded by the receive buffer. A reassembled one
+  // lives in the assembler's own buffer, so the assembler must make the same
+  // promise -- the parser cannot know which path a message took.
+  constexpr std::size_t kPad = 64;
+  WsMessageAssembler a(1u << 20, kPad);
+
+  ASSERT_EQ(a.feed(hdr(WsOpcode::kText, false, 5), as_bytes("hello")).type,
+            WsEvent::kNone);
+  const auto e = a.feed(hdr(WsOpcode::kContinuation, true, 6), as_bytes(" world"));
+
+  ASSERT_EQ(e.type, WsEvent::kMessage);
+  EXPECT_EQ(payload_of(e), "hello world");
+  for (std::size_t i = 0; i < kPad; ++i) {
+    EXPECT_EQ(e.payload[e.payload_size + i], std::byte{0}) << "at " << i;
+  }
+  // The padding is not a message in progress.
+  EXPECT_EQ(a.buffered_bytes(), 0u);
+  EXPECT_FALSE(a.in_fragmented_message());
+
+  // And it does not leak into the next fragmented message.
+  ASSERT_EQ(a.feed(hdr(WsOpcode::kText, false, 3), as_bytes("abc")).type,
+            WsEvent::kNone);
+  EXPECT_EQ(a.buffered_bytes(), 3u);
+  const auto e2 = a.feed(hdr(WsOpcode::kContinuation, true, 3), as_bytes("def"));
+  ASSERT_EQ(e2.type, WsEvent::kMessage);
+  EXPECT_EQ(payload_of(e2), "abcdef");
+}

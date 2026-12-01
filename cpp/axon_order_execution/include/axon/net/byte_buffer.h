@@ -40,9 +40,22 @@ class ByteBuffer {
  public:
   ByteBuffer() = default;
 
-  explicit ByteBuffer(std::size_t capacity)
-      : data_(static_cast<std::byte*>(::operator new(capacity, kAlign))),
-        capacity_(capacity) {}
+  explicit ByteBuffer(std::size_t capacity) : ByteBuffer(capacity, 0) {}
+
+  // `tail_reserve` bytes are allocated past `capacity` and are NEVER handed
+  // out for writing. They exist so a reader that overreads the end of the data
+  // -- simdjson does, by design, up to its padding -- always lands in memory
+  // this buffer owns, wherever in the buffer the last message happens to end.
+  // Zeroed so that overread is deterministic.
+  ByteBuffer(std::size_t capacity, std::size_t tail_reserve)
+      : data_(static_cast<std::byte*>(
+            ::operator new(capacity + tail_reserve, kAlign))),
+        capacity_(capacity),
+        tail_reserve_(tail_reserve) {
+    if (tail_reserve_ > 0) {
+      std::memset(data_ + capacity_, 0, tail_reserve_);
+    }
+  }
 
   ~ByteBuffer() {
     if (data_ != nullptr) {
@@ -62,11 +75,13 @@ class ByteBuffer {
       }
       data_ = o.data_;
       capacity_ = o.capacity_;
+      tail_reserve_ = o.tail_reserve_;
       read_ = o.read_;
       write_ = o.write_;
       compactions_ = o.compactions_;
       o.data_ = nullptr;
       o.capacity_ = 0;
+      o.tail_reserve_ = 0;
       o.read_ = 0;
       o.write_ = 0;
       o.compactions_ = 0;
@@ -127,7 +142,10 @@ class ByteBuffer {
 
   // ---- state ------------------------------------------------------------
 
+  // Usable capacity, excluding the tail reserve.
   std::size_t capacity() const noexcept { return capacity_; }
+  // Readable-but-never-written bytes guaranteed past the end of any data.
+  std::size_t tail_reserve() const noexcept { return tail_reserve_; }
   bool valid() const noexcept { return data_ != nullptr; }
 
   // How many times bytes have been memmoved. A number that climbs steadily in
@@ -147,6 +165,7 @@ class ByteBuffer {
 
   std::byte* data_ = nullptr;
   std::size_t capacity_ = 0;
+  std::size_t tail_reserve_ = 0;
   std::size_t read_ = 0;
   std::size_t write_ = 0;
   std::uint64_t compactions_ = 0;

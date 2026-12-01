@@ -233,7 +233,13 @@ bool ExchangeSession::send_raw(std::string_view payload) {
   if (!connection_.open()) {
     return false;
   }
-  return connection_.send_text(payload);
+  if (!connection_.send_text(payload)) {
+    // Open but refused: backpressure. Rare by construction, so the metric
+    // lookup here is off the hot path.
+    util::get_metrics().inc_ws_send_backpressure(exchange_.name);
+    return false;
+  }
+  return true;
 }
 
 void ExchangeSession::poll() {

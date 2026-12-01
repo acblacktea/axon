@@ -224,3 +224,41 @@ TEST(ByteBuffer, FillToCapacity) {
   b.consume(16);
   EXPECT_EQ(b.writable_size(), 16u);
 }
+
+TEST(ByteBuffer, TailReserveIsNeverWritable) {
+  // The reserve exists for readers that overread past the data (simdjson).
+  // If writes could reach it, a buffer filled to the last byte would leave
+  // the final message with no padding at all.
+  ByteBuffer b(256, 64);
+  EXPECT_EQ(b.capacity(), 256u);
+  EXPECT_EQ(b.tail_reserve(), 64u);
+  EXPECT_EQ(b.writable_size(), 256u);
+
+  write_str(b, std::string(256, 'a'));
+  EXPECT_EQ(b.writable_size(), 0u);
+  EXPECT_FALSE(b.ensure_writable(1));
+
+  // The reserve sits right after the last writable byte, zeroed.
+  const std::byte* end = b.readable() + b.readable_size();
+  for (std::size_t i = 0; i < b.tail_reserve(); ++i) {
+    EXPECT_EQ(end[i], std::byte{0}) << "at " << i;
+  }
+}
+
+TEST(ByteBuffer, TailReserveSurvivesCompactionAndMove) {
+  ByteBuffer b(128, 32);
+  write_str(b, std::string(100, 'a'));
+  b.consume(90);
+  ASSERT_TRUE(b.ensure_writable(100));  // compacts
+  EXPECT_EQ(b.writable_size(), 118u);   // 128 - 10 live bytes
+  write_str(b, std::string(118, 'b'));
+
+  ByteBuffer moved(std::move(b));
+  EXPECT_EQ(moved.capacity(), 128u);
+  EXPECT_EQ(moved.tail_reserve(), 32u);
+  EXPECT_EQ(moved.writable_size(), 0u);
+  const std::byte* end = moved.readable() + moved.readable_size();
+  for (std::size_t i = 0; i < moved.tail_reserve(); ++i) {
+    EXPECT_EQ(end[i], std::byte{0}) << "at " << i;
+  }
+}

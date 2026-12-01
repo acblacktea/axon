@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -51,6 +52,16 @@ class WsTestServer {
     // Send the first frame in the SAME segment as the handshake response, which
     // is legal and is how a client that over-consumes loses its first message.
     std::string greeting;
+    // Send the greeting frame this many times back to back -- a burst that
+    // fills the client's receive buffer to its last byte, over and over.
+    std::size_t greeting_repeat = 1;
+    // Bytes appended verbatim after the handshake response, NOT framed. For
+    // putting a protocol violation on the wire.
+    std::string raw_greeting;
+    // Stop reading the socket once the handshake is done. The kernel buffers
+    // then fill and the client's writes start returning EAGAIN -- a stalled
+    // exchange, the real cause of send backpressure.
+    bool stall_after_handshake = false;
     // Common name for the generated certificate.
     std::string common_name = "localhost";
   };
@@ -248,13 +259,29 @@ class WsTestServer {
         // Optionally append a frame to the SAME buffer, so it lands in the
         // same TLS record and the same TCP segment as the response.
         if (!options_.greeting.empty()) {
-          plain_tx += encode_server_frame(net::WsOpcode::kText,
-                                          options_.greeting);
+          const std::string frame =
+              encode_server_frame(net::WsOpcode::kText, options_.greeting);
+          for (std::size_t i = 0; i < options_.greeting_repeat; ++i) {
+            plain_tx += frame;
+          }
         }
+        plain_tx += options_.raw_greeting;
         if (options_.ping_on_open) {
           plain_tx += encode_server_frame(net::WsOpcode::kPing, "hb");
         }
         handshake_done = true;
+        if (options_.stall_after_handshake) {
+          // Flush the 101 so the client opens, then never read again.
+          for (int i = 0; i < 1000 && !plain_tx.empty(); ++i) {
+            if (!pump()) {
+              break;
+            }
+          }
+          while (!stop_.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          return;
+        }
         continue;
       }
 

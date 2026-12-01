@@ -82,9 +82,18 @@ WsMessageEvent WsMessageAssembler::feed(const WsFrameHeader& header,
       return error("text message is not valid UTF-8");
     }
 
+    // Honour the tail padding promise with real, zeroed elements rather than
+    // spare capacity: reading past size() into capacity is a container
+    // overflow as far as an annotated std::vector is concerned. The padding is
+    // discarded by the clear() that starts the next fragmented message. This
+    // only allocates when the buffer has never been this large before, and
+    // only on the rare fragmented path.
+    const std::size_t message_size = reassembly_.size();
+    reassembly_.resize(message_size + tail_padding_, std::byte{0});
+
     event.type = WsEvent::kMessage;
     event.payload = reassembly_.data();
-    event.payload_size = reassembly_.size();
+    event.payload_size = message_size;
     event.opcode = fragment_opcode_;
     return event;
   }

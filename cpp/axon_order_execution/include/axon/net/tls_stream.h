@@ -136,6 +136,9 @@ class TlsStream {
   IoResult take_encrypted(void* out, std::size_t cap) noexcept;
 
   bool has_encrypted_pending() const noexcept;
+  // Ciphertext produced but not yet taken. The write BIO is unbounded, so
+  // this is the only place a backlog behind a slow socket is visible.
+  std::size_t encrypted_pending_bytes() const noexcept;
 
   // Application data.
   IoResult read_plaintext(void* out, std::size_t cap) noexcept;

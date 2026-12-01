@@ -85,6 +85,9 @@ struct WsConnectionConfig {
   // Reserves simdjson's padding on top, so an exchange parser can work straight out
   // of this buffer.
   std::size_t rx_buffer_bytes = 1u << 18;  // 256 KiB
+  // Send buffer, AND the cap on all outbound bytes not yet handed to the
+  // kernel (plaintext queued, plus ciphertext inside TLS). Data frames that
+  // would exceed it are refused as backpressure.
   std::size_t tx_buffer_bytes = 1u << 16;  // 64 KiB
 
   // Bound on reassembly of a fragmented message.
@@ -128,9 +131,12 @@ class WsConnection {
   template <typename Handler>
   bool poll(Handler& handler);
 
-  // Queues an outbound message. Returns false if the send buffer is full --
-  // which is backpressure, not an error, and the caller must decide whether to
-  // retry or drop. Never blocks and never grows the buffer.
+  // Queues an outbound message and immediately tries to write it to the
+  // socket. Returns false ONLY if nothing was queued -- the outbound backlog
+  // is at tx_buffer_bytes, which is backpressure, not an error, and the caller
+  // must decide whether to retry or drop. true means queued, not delivered: a
+  // write that fails after queueing surfaces on the next poll(). Never blocks
+  // and never grows the buffer.
   bool send_text(std::string_view text);
   bool send_binary(const void* data, std::size_t len);
 
@@ -153,6 +159,10 @@ class WsConnection {
   const TcpSocket& socket() const noexcept { return socket_; }
   const TlsStream& tls() const noexcept { return tls_; }
 
+  // Outbound bytes not yet accepted by the kernel: queued plaintext, plus
+  // ciphertext still inside TLS or in the staging buffer.
+  std::size_t unsent_bytes() const noexcept;
+
  private:
   bool queue_frame(WsOpcode opcode, const void* payload, std::size_t len);
   // Moves bytes socket <-> TLS <-> buffers. Returns false if the connection
@@ -160,6 +170,11 @@ class WsConnection {
   bool pump_io();
   bool flush_tx();
   bool fill_rx();
+  // Compacts rx_ if its tail is short; true if there is room to read into.
+  bool rx_room() noexcept;
+  // rx_ is completely full and its contents are still incomplete -- a single
+  // frame or handshake response larger than rx_buffer_bytes.
+  bool rx_is_wedged() const noexcept;
   void fail(std::string what);
 
   template <typename Handler>
@@ -215,6 +230,11 @@ bool WsConnection::drive_ws_handshake(Handler& handler) {
 
   switch (result.status) {
     case WsHandshakeStatus::kIncomplete:
+      if (rx_is_wedged()) {
+        fail("receive buffer full: handshake response exceeds rx_buffer_bytes");
+        handler.on_error(last_error_.c_str());
+        return false;
+      }
       return true;
 
     case WsHandshakeStatus::kFailed:
@@ -253,28 +273,38 @@ bool WsConnection::drive_open(Handler& handler) {
         ws_decode_frame(rx_.readable(), rx_.readable_size());
 
     if (decoded.status == WsDecodeStatus::kIncomplete) {
+      if (rx_is_wedged()) {
+        // Not a protocol violation -- our buffer is undersized -- so no 1002.
+        fail("receive buffer full: a message exceeds rx_buffer_bytes");
+        handler.on_error(last_error_.c_str());
+        return false;
+      }
       break;
     }
+    // On a protocol violation: close() FIRST, while still kOpen, so the 1002
+    // actually goes out; fail() second. close() is a no-op outside kOpen, so
+    // the other order silently drops the close frame.
     if (decoded.status == WsDecodeStatus::kProtocolError) {
+      close(WsCloseCode::kProtocolError, "protocol error");
       fail(decoded.error != nullptr ? decoded.error : "websocket protocol error");
       handler.on_error(last_error_.c_str());
-      close(WsCloseCode::kProtocolError, "protocol error");
       return false;
     }
 
     // Server-to-client frames must not be masked. One that is means we are not
     // talking to the server we think we are.
     if (decoded.header.masked) {
+      close(WsCloseCode::kProtocolError, "masked frame from server");
       fail("server sent a masked frame");
       handler.on_error(last_error_.c_str());
-      close(WsCloseCode::kProtocolError, "masked frame from server");
       return false;
     }
 
     const WsMessageEvent event =
         assembler_.feed(decoded.header, decoded.payload);
-    // Consume before dispatching: the handler must not see a buffer whose
-    // cursor still points at a frame already handled.
+    // Each branch consumes the frame only AFTER dispatching it: for a
+    // single-frame message the payload points into rx_, and it must still be
+    // there while the handler reads it.
     const std::size_t frame_size = decoded.total_size;
 
     switch (event.type) {
@@ -288,6 +318,17 @@ bool WsConnection::drive_open(Handler& handler) {
         // (reassembled). Either way it is valid for exactly this call.
         handler.on_message(event.payload, event.payload_size, event.opcode);
         rx_.consume(frame_size);
+        // The handler may have changed the connection under us: a send whose
+        // flush hit a dead socket (kFailed), an orderly close (kClosing), or
+        // an abort (kClosed). Stop dispatching -- frames after this point
+        // belong to a connection that is going away.
+        if (state_ != WsConnectionState::kOpen) {
+          if (state_ == WsConnectionState::kFailed) {
+            handler.on_error(last_error_.c_str());
+            return false;
+          }
+          return state_ == WsConnectionState::kClosing;
+        }
         break;
       }
 
@@ -296,8 +337,9 @@ bool WsConnection::drive_open(Handler& handler) {
         // Answer immediately and with the same payload, as the RFC requires.
         // An exchange that does not get its pong closes the connection, so this is
         // never the application's business.
-        queue_frame(WsOpcode::kPong, event.payload, event.payload_size);
-        ++stats_.pongs_sent;
+        if (queue_frame(WsOpcode::kPong, event.payload, event.payload_size)) {
+          ++stats_.pongs_sent;
+        }
         rx_.consume(frame_size);
         break;
       }
@@ -319,10 +361,10 @@ bool WsConnection::drive_open(Handler& handler) {
       }
 
       case WsEvent::kProtocolError:
+        rx_.consume(frame_size);
+        close(WsCloseCode::kProtocolError, "assembly error");
         fail(event.error != nullptr ? event.error : "message assembly error");
         handler.on_error(last_error_.c_str());
-        close(WsCloseCode::kProtocolError, "assembly error");
-        rx_.consume(frame_size);
         return false;
     }
   }
@@ -381,7 +423,7 @@ bool WsConnection::poll(Handler& handler) {
         return false;
       }
       // Flush whatever the handshake produced before deciding it is stalled.
-      if (!pump_io()) {
+      if (!pump_io()) { 
         handler.on_error(last_error_.c_str());
         return false;
       }

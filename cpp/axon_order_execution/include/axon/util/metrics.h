@@ -48,6 +48,9 @@ class MetricsClient {
   void set_ws_connected(const std::string& exchange, bool connected);
   void inc_ws_reconnect(const std::string& exchange);
   void inc_ws_heartbeat_miss(const std::string& exchange);
+  // A send refused because the outbound backlog was full: the socket is not
+  // draining, and every order behind it is getting older. Should be zero.
+  void inc_ws_send_backpressure(const std::string& exchange);
   // Age of an exchange-stamped message on arrival. The one metric that separates
   // "we are slow" from "the exchange is slow".
   void observe_ws_message_age(const std::string& exchange,
