@@ -170,6 +170,8 @@ class WsConnection {
   bool pump_io();
   bool flush_tx();
   bool fill_rx();
+  // Records a FIN from the peer; false (and kFailed) if rx_ is already empty.
+  bool note_peer_closed();
   // Compacts rx_ if its tail is short; true if there is room to read into.
   bool rx_room() noexcept;
   // rx_ is completely full and its contents are still incomplete -- a single
@@ -201,6 +203,9 @@ class WsConnection {
   std::string last_error_;
   WsConnectionStats stats_;
   bool notified_open_ = false;
+  // The peer sent FIN: no further bytes will arrive, so an incomplete frame
+  // or handshake response left in rx_ can never complete.
+  bool peer_closed_ = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -230,6 +235,11 @@ bool WsConnection::drive_ws_handshake(Handler& handler) {
 
   switch (result.status) {
     case WsHandshakeStatus::kIncomplete:
+      if (peer_closed_) {
+        fail("peer closed the connection during the websocket handshake");
+        handler.on_error(last_error_.c_str());
+        return false;
+      }
       if (rx_is_wedged()) {
         fail("receive buffer full: handshake response exceeds rx_buffer_bytes");
         handler.on_error(last_error_.c_str());
@@ -259,8 +269,11 @@ bool WsConnection::drive_ws_handshake(Handler& handler) {
 template <typename Handler>
 bool WsConnection::drive_open(Handler& handler) {
   if (!pump_io()) {
-    // The socket died. Anything already buffered is still worth delivering --
-    // a close frame commonly arrives in the same read as the FIN.
+    // The socket died or errored. A clean FIN does NOT land here while
+    // frames are still buffered: fill_rx() reports a peer close only once rx_
+    // is empty, so a close frame arriving in the same read as the FIN is
+    // still dispatched below first. What reaches this point is a hard
+    // read/write/TLS failure, and the connection is already kFailed.
     handler.on_error(last_error_.empty() ? "connection lost"
                                          : last_error_.c_str());
     return false;
@@ -273,6 +286,13 @@ bool WsConnection::drive_open(Handler& handler) {
         ws_decode_frame(rx_.readable(), rx_.readable_size());
 
     if (decoded.status == WsDecodeStatus::kIncomplete) {
+      // Drained everything complete; the peer has gone, so whatever is left
+      // (nothing, or a partial frame) will never be delivered.
+      if (peer_closed_) {
+        fail("peer closed the connection");
+        handler.on_error(last_error_.c_str());
+        return false;
+      }
       if (rx_is_wedged()) {
         // Not a protocol violation -- our buffer is undersized -- so no 1002.
         fail("receive buffer full: a message exceeds rx_buffer_bytes");
@@ -428,7 +448,7 @@ bool WsConnection::poll(Handler& handler) {
         return false;
       }
       if (tls_.established()) {
-        if (tx_.writable_size() < handshake_.request.size()) {
+        if (!tx_.ensure_writable(handshake_.request.size())) {
           fail("tx buffer too small for the upgrade request");
           handler.on_error(last_error_.c_str());
           return false;

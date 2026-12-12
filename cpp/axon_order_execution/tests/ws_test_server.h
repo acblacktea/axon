@@ -62,6 +62,10 @@ class WsTestServer {
     // then fill and the client's writes start returning EAGAIN -- a stalled
     // exchange, the real cause of send backpressure.
     bool stall_after_handshake = false;
+    // Send the handshake response (and greeting) then FIN the connection at
+    // once, so the client reads the last frames and the EOF together. No TLS
+    // close_notify: a peer that just drops, as exchanges do.
+    bool fin_after_greeting = false;
     // Common name for the generated certificate.
     std::string common_name = "localhost";
   };
@@ -270,6 +274,18 @@ class WsTestServer {
           plain_tx += encode_server_frame(net::WsOpcode::kPing, "hb");
         }
         handshake_done = true;
+        if (options_.fin_after_greeting) {
+          for (int i = 0; i < 1000 && !plain_tx.empty(); ++i) {
+            if (!pump()) {
+              break;
+            }
+          }
+          ::shutdown(fd, SHUT_WR);
+          while (!stop_.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          return;
+        }
         if (options_.stall_after_handshake) {
           // Flush the 101 so the client opens, then never read again.
           for (int i = 0; i < 1000 && !plain_tx.empty(); ++i) {
@@ -333,6 +349,7 @@ class WsTestServer {
   }
 
   // Server-to-client frames are UNMASKED, per the RFC.
+ public:
   static std::string encode_server_frame(net::WsOpcode opcode,
                                          std::string_view payload) {
     std::byte header[net::kMaxFrameHeaderSize];
@@ -344,6 +361,7 @@ class WsTestServer {
     return frame;
   }
 
+ private:
   Options options_;
   net::TlsContext ctx_;
   net::SelfSignedCertificate cert_;

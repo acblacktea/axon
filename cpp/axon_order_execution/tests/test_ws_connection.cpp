@@ -462,6 +462,84 @@ TEST(WsConnection, ProtocolViolationSendsACloseFrameBeforeFailing) {
       << "the peer must receive our close frame before we give up";
 }
 
+namespace {
+
+// A close frame followed immediately by FIN. The client reads both in the same
+// fill_rx(); the close frame must still be dispatched before the EOF fails the
+// connection.
+void expect_close_frame_delivered_before_fin(bool tls) {
+  std::byte payload[net::kMaxControlPayload];
+  const std::size_t n = net::ws_build_close_payload(
+      payload, sizeof(payload), net::WsCloseCode::kGoingAway, "bye");
+  std::string close_frame = WsTestServer::encode_server_frame(
+      net::WsOpcode::kClose,
+      std::string_view(reinterpret_cast<const char*>(payload), n));
+  WsTestServer server({.use_tls = tls,
+                       .greeting = "last",
+                       .raw_greeting = close_frame,
+                       .fin_after_greeting = true});
+  net::TlsContext ctx;
+  if (tls) {
+    ctx = trusting_context(server);
+  }
+
+  net::WsConnection conn;
+  Recorder rec;
+  conn.connect(config_for(server, tls), tls ? &ctx : nullptr);
+  pump_until(conn, rec, [&] { return rec.closed || !rec.errors.empty(); });
+
+  ASSERT_EQ(rec.messages.size(), 1u)
+      << (rec.errors.empty() ? conn.last_error() : rec.errors.front());
+  EXPECT_EQ(rec.messages.front(), "last");
+  ASSERT_TRUE(rec.closed) << conn.last_error();
+  EXPECT_EQ(rec.close_info.code, net::WsCloseCode::kGoingAway);
+  EXPECT_EQ(rec.close_info.reason, "bye");
+}
+
+// Half a frame followed by FIN. No more bytes are coming, so the connection
+// must fail instead of polling "open" forever, waiting for the rest.
+void expect_partial_frame_at_fin_fails(bool tls) {
+  std::string partial;
+  partial += static_cast<char>(0x81);  // FIN + text
+  partial += static_cast<char>(10);    // length 10...
+  partial += "abc";                    // ...but only 3 bytes arrive
+  WsTestServer server(
+      {.use_tls = tls, .raw_greeting = partial, .fin_after_greeting = true});
+  net::TlsContext ctx;
+  if (tls) {
+    ctx = trusting_context(server);
+  }
+
+  net::WsConnection conn;
+  Recorder rec;
+  conn.connect(config_for(server, tls), tls ? &ctx : nullptr);
+  pump_until(conn, rec, [&] { return !rec.errors.empty(); }, 2000);
+
+  ASSERT_FALSE(rec.errors.empty()) << "state: " << net::to_string(conn.state());
+  EXPECT_EQ(conn.state(), net::WsConnectionState::kFailed);
+  EXPECT_NE(conn.last_error().find("peer closed"), std::string::npos)
+      << conn.last_error();
+  EXPECT_TRUE(rec.messages.empty());
+}
+
+}  // namespace
+
+TEST(WsConnection, CloseFrameArrivingWithFinIsDeliveredOverTls) {
+  expect_close_frame_delivered_before_fin(/*tls=*/true);
+}
+
+TEST(WsConnection, CloseFrameArrivingWithFinIsDeliveredWithoutTls) {
+  expect_close_frame_delivered_before_fin(/*tls=*/false);
+}
+
+TEST(WsConnection, PartialFrameAtFinFailsOverTls) {
+  expect_partial_frame_at_fin_fails(/*tls=*/true);
+}
+
+TEST(WsConnection, PartialFrameAtFinFailsWithoutTls) {
+  expect_partial_frame_at_fin_fails(/*tls=*/false);
+}
+
 TEST(WsConnection, ConnectionRefusedIsReported) {
   net::TlsContext ctx;
   net::WsConnection conn;

@@ -36,6 +36,7 @@ void WsConnection::connect(const WsConnectionConfig& config,
   last_error_.clear();
   stats_ = {};
   notified_open_ = false;
+  peer_closed_ = false;
 
   if (config_.use_tls && tls_ctx_ == nullptr) {
     fail("use_tls is set but no TlsContext was supplied");
@@ -281,8 +282,7 @@ bool WsConnection::fill_rx() {
         return true;
       }
       if (r.status == IoStatus::kClosed) {
-        fail("peer closed the connection");
-        return false;
+        return note_peer_closed();
       }
       if (r.status != IoStatus::kOk) {
         fail("socket read failed: " + std::string(std::strerror(r.error)));
@@ -351,7 +351,20 @@ bool WsConnection::fill_rx() {
     }
   }
 
-  if (peer_closed && rx_.empty()) {
+  if (peer_closed) {
+    return note_peer_closed();
+  }
+  return true;
+}
+
+// The peer sent FIN. Bytes already in rx_ still get dispatched -- a close
+// frame commonly arrives in the same read as the FIN -- so this fails now only
+// if there is nothing left to deliver. Otherwise the decoder fails the
+// connection once what remains is drained or proves incomplete (see
+// drive_open / drive_ws_handshake): no more bytes are coming to finish it.
+bool WsConnection::note_peer_closed() {
+  peer_closed_ = true;
+  if (rx_.empty()) {
     fail("peer closed the connection");
     return false;
   }
