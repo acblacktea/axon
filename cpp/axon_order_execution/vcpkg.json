@@ -23,7 +23,6 @@
     { "name": "libpqxx", "$why": "persistence, on a dedicated writer thread behind an SpscRing" },
     { "name": "prometheus-cpp", "$why": "metrics backend, wrapped behind a project MetricsClient" },
     { "name": "yaml-cpp", "$why": "config, cold path" },
-    { "name": "quill", "$why": "low-latency logging; spdlog is too heavy for the hot path" },
     { "name": "gtest", "$why": "tests" }
   ],
   "builtin-baseline": ""

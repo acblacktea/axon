@@ -4,7 +4,7 @@
 #include <memory>
 #include <string>
 
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/config.h"
 #include "axon/market_data/models.h"
@@ -19,7 +19,7 @@ namespace axon::market_data {
 // writer.
 class ShmPublisher {
 public:
-    ShmPublisher(const ShmConfig& config, std::shared_ptr<spdlog::logger> logger = nullptr);
+    ShmPublisher(const ShmConfig& config, axon::log::Logger logger = {});
 
     ShmPublisher(const ShmPublisher&)            = delete;
     ShmPublisher& operator=(const ShmPublisher&) = delete;
@@ -40,7 +40,7 @@ public:
 private:
     void refuse(const MarketDataEvent& event, const char* why);
 
-    std::shared_ptr<spdlog::logger> logger_;
+    axon::log::Logger logger_;
     shm::Writer                     writer_;
     std::uint64_t                   refused_ = 0;
 };

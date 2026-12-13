@@ -39,14 +39,11 @@ OrderResult interpret_reply(std::string_view, const models::OrderRequest&, Excha
   return OrderResult{true, std::nullopt, {}};
 }
 
-// Bybit's default for order.create on linear contracts is 10 requests per
-// second per UID. The trade stream's reply header carries the real figure.
-constexpr RateLimitRule kDefaultRateLimits[] = {{1.0, 10}};
-
 // Each /v5/trade reply carries the endpoint's quota in a header object:
 //   "header":{"X-Bapi-Limit":"10","X-Bapi-Limit-Status":"9",
 //             "X-Bapi-Limit-Reset-Timestamp":"1711001595207",..}
-// -- the limit, what REMAINS of it, and when it refills. retCode 10006 is
+// -- the limit, what REMAINS of it, and when it refills -- for the operation
+// the reply answers ("op"), each of which has its own quota. retCode 10006 is
 // "too many visits".
 void read_rate_limits(std::string_view payload, ExchangeState& state, std::int64_t now_ms,
                       RateLimitFeedback& out) {
@@ -69,6 +66,10 @@ void read_rate_limits(std::string_view payload, ExchangeState& state, std::int64
     u.window_seconds = 1.0;
     u.limit = static_cast<int>(*limit);
     u.used = static_cast<int>(*limit - *remaining);
+    const auto op = (*root)["op"].as_string().value_or("order.create");
+    u.scope = static_cast<int>(op == "order.cancel"  ? RequestKind::kCancel
+                               : op == "order.amend" ? RequestKind::kModify
+                                                     : RequestKind::kPlace);
     out.usage.push_back(u);
   }
   if (out.throttled && reset_ms.has_value()) {
@@ -89,7 +90,7 @@ const ExchangeOps& ems_ops() {
       /*own_trade_connection=*/true,  // /v5/trade, with its own op:"auth"
       /*needs_symbol=*/true,
       build_place, build_cancel, build_modify, interpret_reply,
-      kDefaultRateLimits, read_rate_limits, configure,
+      &kRateLimitOps<&ExchangeState::bybit_limits>, read_rate_limits, configure,
   };
   return kOps;
 }

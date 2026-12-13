@@ -31,7 +31,7 @@ struct ExchangeConfig {
   std::string env = "testnet";
   std::string api_key;
   std::string api_secret;
-  std::string passphrase;  // OKX only
+  std::string passphrase;  // OKX and Bitget
   // The exchange's order-entry rate windows. Empty = the exchange's published
   // defaults (see each exchanges/<x>/<x>_ems.cpp). Set them when the account
   // has a different tier.
@@ -100,6 +100,14 @@ struct MetricsConfig {
   bool enabled = true;
   std::string host = "0.0.0.0";
   int port = 9100;
+};
+
+// Console always; plus a daily file when `file` is set, e.g. "logs/engine.log"
+// -> logs/engine_YYYY-MM-DD.log, keeping the last `retention_days` days.
+struct LogConfig {
+  std::string file;
+  std::string level = "info";
+  unsigned retention_days = 30;  // 0 keeps everything
 };
 
 // C++-only knobs, read from the `cpp:` section. Absent from config.py, and
@@ -205,6 +213,7 @@ struct Config {
   ZmqConfig zmq;
   std::optional<DatabaseConfig> database;
   MetricsConfig metrics;
+  LogConfig logging;
   RuntimeConfig runtime;
   RiskConfig risk;
 };

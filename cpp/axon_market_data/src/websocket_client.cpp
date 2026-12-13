@@ -15,13 +15,13 @@ WebSocketClient::WebSocketClient(net::io_context& ioc,
                                  Config cfg,
                                  MessageCallback on_message,
                                  StateCallback on_state_change,
-                                 std::shared_ptr<spdlog::logger> logger)
+                                 axon::log::Logger logger)
     : ioc_(ioc)
     , ssl_ctx_(ssl::context::tlsv12_client)
     , cfg_(std::move(cfg))
     , on_message_(std::move(on_message))
     , on_state_change_(std::move(on_state_change))
-    , logger_(logger ? std::move(logger) : spdlog::default_logger())
+    , logger_(std::move(logger))
 {
     ssl_ctx_.set_default_verify_paths();
     ssl_ctx_.set_verify_mode(ssl::verify_none);
@@ -41,8 +41,8 @@ void WebSocketClient::start() {
     // appears on the first successful connect is absent while the feed is
     // down, and "absent" reads as "not configured" rather than "down".
     get_metrics().set_ws_connected(cfg_.tag, false);
-    logger_->info("[{}] starting WebSocket client -> {}:{}{}",
-                  cfg_.tag, cfg_.host, cfg_.port, cfg_.path);
+    AXON_LOG_INFO(logger_, "[%s] starting WebSocket client -> %s:%s%s",
+                  cfg_.tag.c_str(), cfg_.host.c_str(), cfg_.port.c_str(), cfg_.path.c_str());
     net::co_spawn(ioc_, run(shared_from_this(), gen_), net::detached);
 }
 
@@ -64,7 +64,7 @@ void WebSocketClient::stop() {
         beast::get_lowest_layer(*ws_).close();
         ws_.reset();
     }
-    logger_->info("[{}] WebSocket client stopped", cfg_.tag);
+    AXON_LOG_INFO(logger_, "[%s] WebSocket client stopped", cfg_.tag.c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -124,13 +124,13 @@ net::awaitable<void> WebSocketClient::run(std::shared_ptr<WebSocketClient> self,
                 // Filter out expected disconnection errors
                 if (e.code() != net::error::operation_aborted &&
                     e.code() != websocket::error::closed) {
-                    logger_->error("[{}] connection error: {}", cfg_.tag, e.what());
+                    AXON_LOG_ERROR(logger_, "[%s] connection error: %s", cfg_.tag.c_str(), e.what());
                 }
             }
         } catch (const std::exception& e) {
             if (live(gen)) {
                 if (!connected_) get_metrics().inc_ws_connect_failure(cfg_.tag);
-                logger_->error("[{}] error: {}", cfg_.tag, e.what());
+                AXON_LOG_ERROR(logger_, "[%s] error: %s", cfg_.tag.c_str(), e.what());
             }
         }
 
@@ -155,8 +155,8 @@ net::awaitable<void> WebSocketClient::run(std::shared_ptr<WebSocketClient> self,
 
         get_metrics().inc_ws_reconnect(cfg_.tag);
         const double delay = backoff_delay(failures);
-        logger_->info("[{}] reconnecting in {:.1f}s (attempt {})",
-                      cfg_.tag, delay, failures);
+        AXON_LOG_INFO(logger_, "[%s] reconnecting in %.1fs (attempt %d)",
+                      cfg_.tag.c_str(), delay, failures);
 
         net::steady_timer timer(ioc_);
         timer.expires_after(std::chrono::milliseconds(
@@ -248,7 +248,7 @@ net::awaitable<WebSocketClient::Stream> WebSocketClient::connect(std::uint64_t g
     last_rx_   = Clock::now();
     get_metrics().observe_ws_connect(cfg_.tag, steady_seconds() - connect_start);
     notify_state(true);
-    logger_->info("[{}] connected to {}", cfg_.tag, cfg_.host);
+    AXON_LOG_INFO(logger_, "[%s] connected to %s", cfg_.tag.c_str(), cfg_.host.c_str());
     co_return ws;
 }
 
@@ -277,8 +277,8 @@ net::awaitable<void> WebSocketClient::read_loop(Stream ws, std::uint64_t gen) {
         try {
             on_message_(std::string_view(data, size));
         } catch (const std::exception& e) {
-            logger_->error("[{}] message handler threw, frame dropped: {}",
-                           cfg_.tag, e.what());
+            AXON_LOG_ERROR(logger_, "[%s] message handler threw, frame dropped: %s",
+                           cfg_.tag.c_str(), e.what());
         }
         get_metrics().observe_handler(cfg_.tag, steady_seconds() - t0);
     }
@@ -313,9 +313,9 @@ net::awaitable<void> WebSocketClient::ping_loop(std::shared_ptr<WebSocketClient>
 
         if (unanswered && last_rx_ >= *unanswered) unanswered.reset();
         if (unanswered && now >= *unanswered + cfg_.pong_timeout) {
-            logger_->warn("[{}] nothing received for {}s after a heartbeat, "
+            AXON_LOG_WARN(logger_, "[%s] nothing received for %llds after a heartbeat, "
                           "dropping the connection",
-                          cfg_.tag, cfg_.pong_timeout.count());
+                          cfg_.tag.c_str(), static_cast<long long>(cfg_.pong_timeout.count()));
             // The pending read fails, and run() reconnects as for any drop.
             beast::get_lowest_layer(*ws).close();
             co_return;

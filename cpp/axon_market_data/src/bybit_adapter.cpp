@@ -33,7 +33,7 @@ static const char* bybit_category(MarketType mt) {
 BybitAdapter::BybitAdapter(net::io_context& ioc,
                            const ExchangeConfig& cfg,
                            EventCallback on_event,
-                           std::shared_ptr<spdlog::logger> logger)
+                           axon::log::Logger logger)
     : BaseAdapter("bybit_" + std::string(bybit_category(cfg.market_type)),
                   std::move(on_event), std::move(logger))
     , ioc_(ioc)
@@ -96,8 +96,8 @@ std::string BybitAdapter::to_exchange_symbol(const std::string& unified) const {
 void BybitAdapter::start() {
     if (running_) return;
     running_ = true;
-    logger_->info("[{}] starting ({} topics, depth_levels={} via orderbook.{})",
-                  exchange_name_, topics_.size(), depth_levels_, book_depth_);
+    AXON_LOG_INFO(logger_, "[%s] starting (%zu topics, depth_levels=%zu via orderbook.%d)",
+                  exchange_name_.c_str(), topics_.size(), depth_levels_, book_depth_);
     ws_client_->start();
 }
 
@@ -118,7 +118,7 @@ void BybitAdapter::on_ws_state_change(bool connected) {
     if (connected) {
         net::co_spawn(ioc_, subscribe_topics(), net::detached);
     } else {
-        logger_->warn("[{}] disconnected, dropping local books", exchange_name_);
+        AXON_LOG_WARN(logger_, "[%s] disconnected, dropping local books", exchange_name_.c_str());
         for (size_t i = 0; i < books_.size(); ++i)
             get_metrics().inc_resync(exchange_name_, ResyncReason::Disconnect);
         books_.clear();
@@ -148,7 +148,7 @@ net::awaitable<void> BybitAdapter::subscribe_topics() {
         co_await ws_client_->send(std::move(msg));
     }
 
-    logger_->info("[{}] subscribed to {} topics", exchange_name_, topics_.size());
+    AXON_LOG_INFO(logger_, "[%s] subscribed to %zu topics", exchange_name_.c_str(), topics_.size());
 }
 
 // ---------------------------------------------------------------------------
@@ -166,8 +166,10 @@ void BybitAdapter::handle_message(std::string_view raw) {
             auto success = doc["success"];
             if (has_field(success) && !success.get_bool().value()) {
                 auto msg = doc["ret_msg"];
-                logger_->error("[{}] subscription failed: {}", exchange_name_,
-                               has_field(msg) ? msg.get_string().value() : "unknown");
+                const std::string_view err =
+                    has_field(msg) ? msg.get_string().value() : std::string_view("unknown");
+                AXON_LOG_ERROR(logger_, "[%s] subscription failed: %.*s", exchange_name_.c_str(),
+                               static_cast<int>(err.size()), err.data());
             }
             return;
         }
@@ -267,8 +269,8 @@ void BybitAdapter::handle_orderbook(simdjson::ondemand::document& doc,
         // u == 1 means Bybit restarted the stream; a fresh snapshot follows.
         if (update_id == 1) {
             get_metrics().inc_resync(exchange_name_, ResyncReason::StreamRestart);
-            logger_->warn("[{}] {} stream restarted, waiting for snapshot",
-                          exchange_name_, symbol);
+            AXON_LOG_WARN(logger_, "[%s] %s stream restarted, waiting for snapshot",
+                          exchange_name_.c_str(), symbol.c_str());
             books_.erase(symbol);
             return;
         }

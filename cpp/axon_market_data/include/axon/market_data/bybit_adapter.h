@@ -9,7 +9,7 @@
 
 #include <boost/asio.hpp>
 #include <simdjson.h>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/adapter.h"
 #include "axon/market_data/config.h"
@@ -26,7 +26,7 @@ public:
     BybitAdapter(net::io_context& ioc,
                  const ExchangeConfig& cfg,
                  EventCallback on_event,
-                 std::shared_ptr<spdlog::logger> logger = nullptr);
+                 axon::log::Logger logger = {});
     ~BybitAdapter();
 
     void start() override;

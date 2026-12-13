@@ -19,10 +19,10 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-#include <spdlog/sinks/ringbuffer_sink.h>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/binance_adapter.h"
+#include "axon/market_data/bitget_adapter.h"
 #include "axon/market_data/bybit_adapter.h"
 #include "axon/market_data/hyperliquid_adapter.h"
 #include "axon/market_data/metrics.h"
@@ -73,6 +73,15 @@ struct AdapterTestAccess {
     }
     static std::string book_channel(const OkxAdapter& a) { return a.book_channel_; }
 
+    // --- Bitget ---
+    static const std::vector<std::string>& book_symbols(const BitgetAdapter& a) {
+        return a.book_symbols_;
+    }
+    static const std::string& book_topic(const BitgetAdapter& a) { return a.book_topic_; }
+    static std::string topic_arg(const BitgetAdapter& a, const std::string& sym) {
+        return a.topic_arg(sym);
+    }
+
     // --- Bybit ---
     static const std::vector<std::string>& topics(const BybitAdapter& a) { return a.topics_; }
 
@@ -117,16 +126,11 @@ struct EventSink {
 // ---------------------------------------------------------------------------
 
 struct CapturedLogger {
-    std::shared_ptr<spdlog::sinks::ringbuffer_sink_mt> sink =
-        std::make_shared<spdlog::sinks::ringbuffer_sink_mt>(1024);
-    std::shared_ptr<spdlog::logger> logger;
+    // Every line through `logger`, as "<level> <message>", at any level.
+    axon::log::CaptureSink sink{"test"};
+    axon::log::Logger      logger = sink.logger();
 
-    CapturedLogger() : logger(std::make_shared<spdlog::logger>("test", sink)) {
-        sink->set_pattern("%l %v");
-        logger->set_level(spdlog::level::trace);
-    }
-
-    std::vector<std::string> lines() const { return sink->last_formatted(); }
+    std::vector<std::string> lines() const { return sink.lines(); }
 
     size_t count_containing(std::string_view needle) const {
         size_t n = 0;

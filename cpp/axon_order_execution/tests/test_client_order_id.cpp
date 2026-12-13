@@ -137,6 +137,7 @@ TEST(BuilderClientId, BybitSendsItAsOrderLinkId) {
 
 TEST(BuilderClientId, OkxSendsItAsClOrdId) {
   exchanges::okx::OkxBuilder b;
+  b.set_instrument_code("BTC-USDT-SWAP", 1);
   char buf[exchanges::okx::kMaxRequestBytes];
   auto r = limit_buy("BTC-USDT-SWAP");
   r.internal_order_id = kId;

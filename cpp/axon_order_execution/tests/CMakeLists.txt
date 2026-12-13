@@ -19,6 +19,7 @@ add_executable(axon_tests
   test_deribit_parser.cpp
   test_deribit_builder.cpp
   test_perp_exchanges.cpp
+  test_bitget.cpp
   test_ws_order_entry.cpp
   test_ws_connection.cpp
   test_client_order_id.cpp
@@ -43,7 +44,7 @@ gtest_discover_tests(axon_tests
 # ---------------------------------------------------------------------------
 # App-layer tests, in their own binary.
 #
-# axon::app is where the third-party surface widens -- yaml-cpp, spdlog,
+# axon::app is where the third-party surface widens -- yaml-cpp, NanoLog,
 # prometheus-cpp, cppzmq, libpqxx. Linking it into axon_tests would take that
 # dependency into the tests for layers that deliberately build with nothing but
 # a compiler and OpenSSL, and being testable in isolation is the point of that
@@ -57,9 +58,14 @@ add_executable(axon_app_tests
   test_risk_manager.cpp
   test_oms_service.cpp
   test_rate_limiter.cpp
+  test_logging.cpp
   test_risk_controls.cpp
 )
 target_include_directories(axon_app_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# test_logging reads back what it wrote, and log files are binary.
+add_dependencies(axon_app_tests nanolog_decompressor)
+target_compile_definitions(axon_app_tests PRIVATE
+  AXON_NANOLOG_DECOMPRESSOR="$<TARGET_FILE:nanolog_decompressor>")
 target_link_libraries(axon_app_tests PRIVATE
   axon::app
   cppzmq
@@ -141,6 +147,9 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(axon_testnet_tests
   testnet/test_binance_testnet.cpp
+  testnet/test_okx_testnet.cpp
+  testnet/test_bybit_testnet.cpp
+  testnet/test_bitget_testnet.cpp
 )
 target_link_libraries(axon_testnet_tests PRIVATE
   axon::app

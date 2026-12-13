@@ -52,16 +52,17 @@ OrderRequest limit_buy() {
 }  // namespace
 
 // ===========================================================================
-// OKX -- rides the private stream connection, args identical to the REST body
+// OKX -- rides the private stream connection; args is the order-argument
+// object, with the instrument as its integer instIdCode
 // ===========================================================================
 TEST(OkxWsOrderEntry, PlaceWrapsTheRestBodyVerbatim) {
   auto req = limit_buy();
   req.instrument = "BTC-USDT-SWAP";
 
   axon::exchanges::okx::OkxBuilder builder;
+  builder.set_instrument_code("BTC-USDT-SWAP", 2021032601102993LL);
   char body[axon::exchanges::okx::kMaxRequestBytes];
-  const std::size_t body_len =
-      axon::exchanges::okx::OkxBuilder{}.place_order_body(body, sizeof(body), req);
+  const std::size_t body_len = builder.place_order_body(body, sizeof(body), req);
   ASSERT_GT(body_len, 0u);
 
   char buf[axon::exchanges::okx::kMaxRequestBytes];
@@ -78,6 +79,7 @@ TEST(OkxWsOrderEntry, PlaceWrapsTheRestBodyVerbatim) {
 TEST(OkxWsOrderEntry, IdsAreDistinctAndMonotonic) {
   axon::exchanges::okx::OkxBuilder builder;
   const auto req = limit_buy();
+  builder.set_instrument_code(req.instrument, 1);
   char buf[axon::exchanges::okx::kMaxRequestBytes];
   std::int64_t first = 0;
   std::int64_t second = 0;
@@ -88,6 +90,7 @@ TEST(OkxWsOrderEntry, IdsAreDistinctAndMonotonic) {
 
 TEST(OkxWsOrderEntry, CancelAndAmendWrapTheirBodies) {
   axon::exchanges::okx::OkxBuilder builder;
+  builder.set_instrument_code("BTC-USDT-SWAP", 2021032601102993LL);
   char buf[axon::exchanges::okx::kMaxRequestBytes];
   std::int64_t id = 0;
 
@@ -96,19 +99,20 @@ TEST(OkxWsOrderEntry, CancelAndAmendWrapTheirBodies) {
   ASSERT_GT(n, 0u);
   EXPECT_EQ(std::string(buf, n),
             std::string(R"({"id":")") + std::to_string(id) +
-                R"(","op":"cancel-order","args":[{"instId":"BTC-USDT-SWAP","ordId":"ord-1"}]})");
+                R"(","op":"cancel-order","args":[{"instIdCode":2021032601102993,"ordId":"ord-1"}]})");
 
   n = builder.ws_amend_order(buf, sizeof(buf), "BTC-USDT-SWAP", "ord-1",
                              std::nullopt, D("101.5"), id);
   ASSERT_GT(n, 0u);
   EXPECT_EQ(std::string(buf, n),
             std::string(R"({"id":")") + std::to_string(id) +
-                R"(","op":"amend-order","args":[{"instId":"BTC-USDT-SWAP","ordId":"ord-1","newPx":"101.5"}]})");
+                R"(","op":"amend-order","args":[{"instIdCode":2021032601102993,"ordId":"ord-1","newPx":"101.5"}]})");
 }
 
 TEST(OkxWsOrderEntry, TooSmallABufferIsRejectedNotTruncated) {
   axon::exchanges::okx::OkxBuilder builder;
   const auto req = limit_buy();
+  builder.set_instrument_code(req.instrument, 1);
   // Enough for the envelope, nowhere near enough for the body.
   char buf[24];
   std::int64_t id = 0;

@@ -157,6 +157,17 @@ class OkxParser {
           handler.on_order(msg);
           ++emitted;
         }
+        // An order update caused by a trade carries that trade: tradeId,
+        // fillSz, fillPx, fillFee. This is the engine's source of fills --
+        // the dedicated "fills" channel is refused to accounts below a VIP
+        // fee tier (error 60029), demo accounts included.
+        const auto trade_id = d["tradeId"].as_string();
+        if (trade_id.has_value() && !trade_id->empty()) {
+          transport::FillMsg fill{};
+          if (parse_fill(d, next_seq(), fill, /*from_order_update=*/true)) {
+            handler.on_fill(fill);
+          }
+        }
       });
       result.emitted = emitted;
       result.unknown_order_state = unknown;
@@ -269,8 +280,10 @@ class OkxParser {
     return true;
   }
 
-  static bool parse_fill(Object& d, std::uint64_t seq,
-                         transport::FillMsg& out) noexcept {
+  // `from_order_update`: the row is an "orders" push, where the trade's own
+  // fee is fillFee/fillFeeCcy and fee/feeCcy are the order's running total.
+  static bool parse_fill(Object& d, std::uint64_t seq, transport::FillMsg& out,
+                         bool from_order_update = false) noexcept {
     out.hdr.init(transport::HotMsgType::kFill, sizeof(transport::FillMsg), seq);
     if (!out.exchange.assign(kExchangeName)) {
       return false;
@@ -303,16 +316,19 @@ class OkxParser {
 
     const auto sz = d["fillSz"].as_decimal();
     out.amount_raw = sz.has_value() ? sz->raw() : 0;
+    if (from_order_update && out.amount_raw == 0) {
+      return false;  // an update that names a trade but fills nothing
+    }
     const auto px = d["fillPx"].as_decimal();
     out.price_raw = px.has_value() ? px->raw() : 0;
 
     // OKX reports a fee paid as NEGATIVE. Normalise to "cost", matching abs()
     // in the Python -- otherwise fee accounting flips sign against the other
     // three exchanges.
-    const auto fee = d["fee"].as_decimal();
+    const auto fee = d[from_order_update ? "fillFee" : "fee"].as_decimal();
     out.fee_raw = fee.has_value() ? fee->abs().raw() : 0;
 
-    const auto fee_ccy = d["feeCcy"].as_string();
+    const auto fee_ccy = d[from_order_update ? "fillFeeCcy" : "feeCcy"].as_string();
     if (!out.fee_currency.assign(fee_ccy.value_or("USDT"))) {
       return false;
     }

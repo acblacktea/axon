@@ -55,8 +55,8 @@ void ZmqServer::start(const ZmqConfig& config, CommandHandler handler) {
   }
 
   running_ = true;
-  AXON_LOG_INFO(log(), "ROUTER bound on {}, PUB bound on {}",
-                  config.router_endpoint, config.pub_endpoint);
+  AXON_LOG_INFO(log(), "ROUTER bound on %s, PUB bound on %s",
+                  config.router_endpoint.c_str(), config.pub_endpoint.c_str());
 }
 
 void ZmqServer::stop() {
@@ -106,7 +106,7 @@ std::size_t ZmqServer::poll() {
     }
 
     if (frames.size() < 3) {
-      AXON_LOG_WARN(log(), "malformed ROUTER message: {} frames", frames.size());
+      AXON_LOG_WARN(log(), "malformed ROUTER message: %zu frames", frames.size());
       continue;
     }
 
@@ -177,7 +177,7 @@ void ZmqServer::publish(const Event& event) {
     ++events_published_;
   } catch (const zmq::error_t& e) {
     // Dropping an event beats blocking the engine loop on a slow subscriber.
-    AXON_LOG_WARN(log(), "could not publish event: {}", e.what());
+    AXON_LOG_WARN(log(), "could not publish event: %s", e.what());
   }
 }
 

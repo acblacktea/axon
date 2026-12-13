@@ -53,8 +53,8 @@ struct ExchangeSession::Bridge {
   ExchangeSession* session = nullptr;
 
   void on_open() {
-    AXON_LOG_INFO(log(), "[{}] websocket open, authenticating",
-                    session->exchange_.name);
+    AXON_LOG_INFO(log(), "[%s] websocket open, authenticating",
+                    session->exchange_.name.c_str());
     session->state_ = SessionState::kAuthenticating;
     session->arm_handshake_deadline();
     if (!session->send_authentication()) {
@@ -72,14 +72,14 @@ struct ExchangeSession::Bridge {
   }
 
   void on_close(const net::WsCloseInfo& info) {
-    AXON_LOG_WARN(log(), "[{}] exchange closed the connection: code={}",
-                    session->exchange_.name,
+    AXON_LOG_WARN(log(), "[%s] exchange closed the connection: code=%d",
+                    session->exchange_.name.c_str(),
                     static_cast<int>(info.code));
     session->enter_backoff();
   }
 
   void on_error(const char* what) {
-    AXON_LOG_WARN(log(), "[{}] connection error: {}", session->exchange_.name,
+    AXON_LOG_WARN(log(), "[%s] connection error: %s", session->exchange_.name.c_str(),
                     what);
     session->last_error_ = what;
     session->enter_backoff();
@@ -133,8 +133,8 @@ void ExchangeSession::begin_connect() {
   cfg.tx_buffer_bytes = runtime_.tx_buffer_bytes;
   cfg.max_message_bytes = runtime_.max_message_bytes;
 
-  AXON_LOG_INFO(log(), "[{}] connecting to wss://{}{}", exchange_.name, cfg.host,
-                  cfg.target);
+  AXON_LOG_INFO(log(), "[%s] connecting to wss://%s%s", exchange_.name.c_str(),
+                  cfg.host.c_str(), cfg.target.c_str());
   state_ = SessionState::kConnecting;
   last_activity_ = now_seconds();
   arm_handshake_deadline();
@@ -162,8 +162,8 @@ void ExchangeSession::enter_backoff() {
 
   backoff_until_ = now_seconds() + delay;
   state_ = SessionState::kBackoff;
-  AXON_LOG_WARN(log(), "[{}] reconnecting in {:.1f}s (attempt {})",
-                  exchange_.name, delay, backoff_attempt_);
+  AXON_LOG_WARN(log(), "[%s] reconnecting in %.1fs (attempt %d)",
+                  exchange_.name.c_str(), delay, backoff_attempt_);
 }
 
 void ExchangeSession::arm_handshake_deadline() {
@@ -173,7 +173,8 @@ void ExchangeSession::arm_handshake_deadline() {
 
 void ExchangeSession::fail_session(std::string reason, bool fatal) {
   last_error_ = std::move(reason);
-  AXON_LOG_ERROR(log(), "[{}] session failed: {}", exchange_.name, last_error_);
+  AXON_LOG_ERROR(log(), "[%s] session failed: %s", exchange_.name.c_str(),
+                 last_error_.c_str());
   if (handlers_.on_error) {
     handlers_.on_error(last_error_);
   }
@@ -188,7 +189,7 @@ void ExchangeSession::fail_session(std::string reason, bool fatal) {
 }
 
 void ExchangeSession::note_authenticated() {
-  AXON_LOG_INFO(log(), "[{}] authenticated, subscribing", exchange_.name);
+  AXON_LOG_INFO(log(), "[%s] authenticated, subscribing", exchange_.name.c_str());
   state_ = SessionState::kSubscribing;
   arm_handshake_deadline();
   if (!send_subscriptions()) {
@@ -200,7 +201,7 @@ void ExchangeSession::note_subscribed() {
   if (state_ == SessionState::kLive) {
     return;
   }
-  AXON_LOG_INFO(log(), "[{}] live", exchange_.name);
+  AXON_LOG_INFO(log(), "[%s] live", exchange_.name.c_str());
   state_ = SessionState::kLive;
   backoff_attempt_ = 0;
   util::get_metrics().set_ws_connected(exchange_.name, true);
@@ -283,8 +284,8 @@ void ExchangeSession::poll() {
       state_ == SessionState::kAuthenticating ||
       state_ == SessionState::kSubscribing) {
     if (now_seconds() > handshake_deadline_) {
-      AXON_LOG_WARN(log(), "[{}] {} did not complete within {}s",
-                      exchange_.name, to_string(state_),
+      AXON_LOG_WARN(log(), "[%s] %s did not complete within %ds",
+                      exchange_.name.c_str(), to_string(state_),
                       ws_config_.request_timeout_seconds);
       util::get_metrics().inc_ws_heartbeat_miss(exchange_.name);
       connection_.abort();
@@ -316,8 +317,8 @@ void ExchangeSession::poll() {
         break;
       case Liveness::kDead:
         util::get_metrics().inc_ws_heartbeat_miss(exchange_.name);
-        AXON_LOG_WARN(log(), "[{}] silent for {:.0f}s despite pings, reconnecting",
-                      exchange_.name, now - last_activity_);
+        AXON_LOG_WARN(log(), "[%s] silent for %.0fs despite pings, reconnecting",
+                      exchange_.name.c_str(), now - last_activity_);
         enter_backoff();
         break;
     }

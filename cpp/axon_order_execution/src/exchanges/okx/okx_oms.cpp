@@ -9,6 +9,7 @@
 
 #include "axon/exchanges/okx/okx_oms.h"
 
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -39,6 +40,19 @@ using oms::detail::parse_object_at;
 using oms::detail::parse_string_id;
 using oms::detail::url_encode;
 
+// OK-ACCESS-TIMESTAMP: ISO 8601 UTC with EXACTLY millisecond precision,
+// "2020-12-08T09:08:57.715Z". Timestamp::to_iso8601 writes microseconds (and
+// omits the fraction when it is zero), which OKX refuses with 50112 "Invalid
+// OK-ACCESS-TIMESTAMP" -- so the fraction is written here.
+std::string rest_timestamp(std::int64_t ms) {
+  const std::int64_t whole = ms - ms % 1000;
+  std::string out = core::Timestamp::from_millis(whole).to_iso8601();  // no fraction
+  char frac[8];
+  std::snprintf(frac, sizeof(frac), ".%03dZ", static_cast<int>(ms % 1000));
+  out += frac;
+  return out;
+}
+
 // ===========================================================================
 // The private feed session
 // ===========================================================================
@@ -68,12 +82,14 @@ class OkxSession final : public ExchangeSession {
   }
 
   bool send_subscriptions() override {
+    // Not "fills": OKX refuses that channel below a VIP fee tier (60029), and
+    // a refused subscription fails the session. Fills are read from the
+    // trade fields of "orders" pushes instead, which every account gets.
     const std::string_view channels[] = {exchanges::okx::kOrdersChannel,
-                                         exchanges::okx::kFillsChannel,
                                          exchanges::okx::kAccountChannel};
     char buf[exchanges::okx::kMaxRequestBytes];
     const std::size_t n =
-        exchanges::okx::OkxBuilder::ws_subscribe(buf, sizeof(buf), channels, 3);
+        exchanges::okx::OkxBuilder::ws_subscribe(buf, sizeof(buf), channels, 2);
     return n > 0 && send_raw(std::string_view(buf, n));
   }
 
@@ -103,7 +119,27 @@ class OkxSession final : public ExchangeSession {
           // result shape, this does not.
           const auto code = (*reply)["code"].as_string().value_or("0");
           const auto msg = (*reply)["msg"].as_string().value_or("");
-          handlers_.on_rpc_reply(*id, code == "0", frame, msg);
+          if (code == "0" || !msg.empty()) {
+            handlers_.on_rpc_reply(*id, code == "0", frame, msg);
+            return true;
+          }
+          // A refused request usually has an EMPTY top-level msg: the reason
+          // is in the element's sCode/sMsg. Without it the caller is told the
+          // order failed and not why.
+          std::string reason = "okx refused the request (code " + std::string(code) + ")";
+          if (auto entries = (*reply)["data"].as_array(); entries.has_value()) {
+            bool found = false;
+            entries->for_each_object([&](exchanges::Object& entry) {
+              const auto s_code = entry["sCode"].as_string().value_or("0");
+              if (found || s_code == "0") {
+                return;
+              }
+              found = true;
+              reason = "okx rejected the order (sCode " + std::string(s_code) + "): " +
+                       std::string(entry["sMsg"].as_string().value_or(""));
+            });
+          }
+          handlers_.on_rpc_reply(*id, false, frame, reason);
           return true;
         }
       }
@@ -243,8 +279,7 @@ class OkxRestImpl final : public ExchangeRest {
       // The SAME timestamp string must go in the header and into the
       // signature. Generating it twice risks a mismatch across a millisecond
       // boundary, which fails with an unhelpful error.
-      const std::string timestamp =
-          core::Timestamp::from_millis(now_ms()).to_iso8601() + "Z";
+      const std::string timestamp = rest_timestamp(now_ms());
       const std::string pre = timestamp + method + path + body;
       req.headers.push_back(
           {"OK-ACCESS-SIGN",

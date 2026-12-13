@@ -36,7 +36,7 @@ static uint32_t crc32_of(std::string_view s) {
 OkxAdapter::OkxAdapter(net::io_context& ioc,
                        const ExchangeConfig& cfg,
                        EventCallback on_event,
-                       std::shared_ptr<spdlog::logger> logger)
+                       axon::log::Logger logger)
     : BaseAdapter("okx", std::move(on_event), std::move(logger))
     , ioc_(ioc)
     , cfg_(cfg)
@@ -120,9 +120,9 @@ std::string OkxAdapter::to_exchange_symbol(const std::string& unified) const {
 void OkxAdapter::start() {
     if (running_) return;
     running_ = true;
-    logger_->info("[{}] starting ({} public + {} business channels, "
-                  "depth_levels={} via channel \"{}\")",
-                  exchange_name_, public_channels_.size(), business_channels_.size(),
+    AXON_LOG_INFO(logger_, "[%s] starting (%zu public + %zu business channels, "
+                  "depth_levels=%zu via channel \"%s\")",
+                  exchange_name_.c_str(), public_channels_.size(), business_channels_.size(),
                   depth_levels_, book_channel_);
     if (ws_public_)   ws_public_->start();
     if (ws_business_) ws_business_->start();
@@ -146,7 +146,7 @@ void OkxAdapter::on_public_state_change(bool connected) {
     if (connected) {
         net::co_spawn(ioc_, subscribe(ws_public_, public_channels_), net::detached);
     } else {
-        logger_->warn("[{}] disconnected, dropping local books", exchange_name_);
+        AXON_LOG_WARN(logger_, "[%s] disconnected, dropping local books", exchange_name_.c_str());
         // Counted per book actually held, so the reason breakdown stays in one
         // unit: number of local orderbooks that had to be rebuilt.
         for (size_t i = 0; i < books_.size(); ++i)
@@ -180,7 +180,7 @@ net::awaitable<void> OkxAdapter::subscribe(std::shared_ptr<WebSocketClient> clie
     msg += "]}";
 
     co_await client->send(std::move(msg));
-    logger_->info("[{}] subscribed to {} channels", exchange_name_, channels.size());
+    AXON_LOG_INFO(logger_, "[%s] subscribed to %zu channels", exchange_name_.c_str(), channels.size());
 }
 
 // OKX never re-pushes a snapshot on its own; re-subscribing the books channel
@@ -192,7 +192,7 @@ net::awaitable<void> OkxAdapter::resubscribe_book(std::string inst_id) {
                        R"(","instId":")" + inst_id + R"("}])";
     co_await ws_public_->send(R"({"op":"unsubscribe","args":)" + args + "}");
     co_await ws_public_->send(R"({"op":"subscribe","args":)" + args + "}");
-    logger_->info("[{}] re-subscribed books for {}", exchange_name_, inst_id);
+    AXON_LOG_INFO(logger_, "[%s] re-subscribed books for %s", exchange_name_.c_str(), inst_id.c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -212,8 +212,10 @@ void OkxAdapter::handle_message(std::string_view raw) {
             auto event = event_field.get_string().value();
             if (event == "error") {
                 auto msg = doc["msg"];
-                logger_->error("[{}] subscription error: {}", exchange_name_,
-                               has_field(msg) ? msg.get_string().value() : "unknown");
+                const std::string_view err =
+                    has_field(msg) ? msg.get_string().value() : std::string_view("unknown");
+                AXON_LOG_ERROR(logger_, "[%s] subscription error: %.*s", exchange_name_.c_str(),
+                               static_cast<int>(err.size()), err.data());
             }
             return;
         }
@@ -319,8 +321,8 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
             fresh.local_timestamp = now_ms();
 
             if (cfg_.verify_checksum && has_checksum && !verify_checksum(fresh, checksum)) {
-                logger_->warn("[{}] {} snapshot checksum mismatch, re-subscribing",
-                              exchange_name_, inst_id);
+                AXON_LOG_WARN(logger_, "[%s] %s snapshot checksum mismatch, re-subscribing",
+                              exchange_name_.c_str(), inst_id.c_str());
                 get_metrics().inc_checksum_failure(exchange_name_);
                 get_metrics().inc_resync(exchange_name_,
                                          ResyncReason::ChecksumMismatch);
@@ -338,8 +340,9 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
         // Sequence validation: prevSeqId must match the last seqId we applied.
         // seqId == prevSeqId is OKX's "nothing changed" keep-alive.
         if (prev_seq_id != book.sequence) {
-            logger_->warn("[{}] {} sequence gap: prevSeqId={} expected={}",
-                          exchange_name_, inst_id, prev_seq_id, book.sequence);
+            AXON_LOG_WARN(logger_, "[%s] %s sequence gap: prevSeqId=%lld expected=%lld",
+                          exchange_name_.c_str(), inst_id.c_str(), static_cast<long long>(prev_seq_id),
+                          static_cast<long long>(book.sequence));
             get_metrics().inc_resync(exchange_name_, ResyncReason::SequenceGap);
             books_.erase(inst_id);
             net::co_spawn(ioc_, resubscribe_book(inst_id), net::detached);
@@ -351,8 +354,8 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
         book.local_timestamp = now_ms();
 
         if (cfg_.verify_checksum && has_checksum && !verify_checksum(book, checksum)) {
-            logger_->warn("[{}] {} checksum mismatch after update, re-subscribing",
-                          exchange_name_, inst_id);
+            AXON_LOG_WARN(logger_, "[%s] %s checksum mismatch after update, re-subscribing",
+                          exchange_name_.c_str(), inst_id.c_str());
             get_metrics().inc_checksum_failure(exchange_name_);
             get_metrics().inc_resync(exchange_name_, ResyncReason::ChecksumMismatch);
             books_.erase(inst_id);

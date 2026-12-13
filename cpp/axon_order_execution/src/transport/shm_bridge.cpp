@@ -31,7 +31,7 @@ void ShmBridge::start(const std::string& directory,
     pair.events->set_unlink_on_destroy(true);
     pair.commands->set_unlink_on_destroy(true);
 
-    AXON_LOG_INFO(log(), "shm fast path for '{}': {} slots x {} bytes", name,
+    AXON_LOG_INFO(log(), "shm fast path for '%s': %u slots x %zu bytes", name.c_str(),
                     slot_count, kMaxHotMessageBytes);
     rings_.emplace(name, std::move(pair));
   }
@@ -130,7 +130,7 @@ std::size_t ShmBridge::poll() {
           break;
 
         default:
-          AXON_LOG_WARN(log(), "[{}] unexpected hot message type {}", name,
+          AXON_LOG_WARN(log(), "[%s] unexpected hot message type %d", name.c_str(),
                           static_cast<int>(type));
           break;
       }

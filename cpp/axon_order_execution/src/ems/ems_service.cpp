@@ -27,10 +27,33 @@ std::string pending_key(const std::string& exchange, std::int64_t id) {
 EmsService::EmsService(const Config& config, net::HttpClient* http)
     : config_(config), http_(http), exchanges_(std::make_unique<ExchangeState>()) {
   for (const auto& [name, exchange_config] : config_.exchanges) {
-    if (const ExchangeOps* ops = ops_for(name); ops != nullptr && ops->configure != nullptr) {
-      ops->configure(*exchanges_, exchange_config);
+    if (const ExchangeOps* ops = ops_for(name); ops != nullptr) {
+      if (ops->configure != nullptr) ops->configure(*exchanges_, exchange_config);
+      ops->rate_limits->configure(*exchanges_, exchange_config.rate_limits);
+    }
+    if (const ExchangeOps* ops = ops_for(name);
+        ops != nullptr && ops->load_reference != nullptr && http_ != nullptr) {
+      reference_loaders_.push_back({ops, &exchange_config});
     }
   }
+  load_reference();
+}
+
+void EmsService::load_reference() {
+  if (reference_loaders_.empty()) {
+    return;
+  }
+  const double now = now_seconds();
+  for (const auto& loader : reference_loaders_) {
+    loader.ops->load_reference(*exchanges_, *loader.config, *http_, now);
+  }
+}
+
+bool EmsService::reference_ready(const std::string& exchange) const {
+  if (exchange == "okx") {
+    return exchanges_->okx.instrument_count() > 0;
+  }
+  return true;
 }
 
 EmsService::~EmsService() = default;
@@ -42,8 +65,8 @@ void EmsService::register_session(const std::string& exchange,
   // combination used to surface as "order entry is unavailable: session is
   // live" -- a message that contradicts itself.
   if (ops_for(exchange) == nullptr) {
-    AXON_LOG_ERROR(log(), "no order-entry implementation for exchange '{}'",
-                   exchange);
+    AXON_LOG_ERROR(log(), "no order-entry implementation for exchange '%s'",
+                   exchange.c_str());
   }
   sessions_[exchange] = session;
 }
@@ -82,23 +105,9 @@ const ExchangeConfig* EmsService::exchange_config(const std::string& name) const
   return it == config_.exchanges.end() ? nullptr : &it->second;
 }
 
-RateLimiter& EmsService::limiter(const std::string& exchange, const ExchangeOps& ops) {
-  if (const auto it = limiters_.find(exchange); it != limiters_.end()) {
-    return it->second;
-  }
-  const ExchangeConfig* cfg = exchange_config(exchange);
-  std::vector<RateLimitRule> rules;
-  if (cfg != nullptr && !cfg->rate_limits.empty()) {
-    rules = cfg->rate_limits;
-  } else {
-    rules.assign(ops.default_rate_limits.begin(), ops.default_rate_limits.end());
-  }
-  return limiters_.emplace(exchange, RateLimiter(std::move(rules))).first->second;
-}
-
 bool EmsService::rate_limited(const std::string& exchange, const ExchangeOps& ops,
-                              RateLimiter::Kind kind, std::string& why) {
-  const auto refused = limiter(exchange, ops).check(kind, now_seconds());
+                              RequestKind kind, std::string_view symbol, std::string& why) {
+  const auto refused = ops.rate_limits->check(*exchanges_, kind, symbol, now_seconds());
   if (!refused.has_value()) {
     return false;
   }
@@ -108,8 +117,8 @@ bool EmsService::rate_limited(const std::string& exchange, const ExchangeOps& op
 }
 
 double EmsService::rate_limit_utilisation(const std::string& exchange) {
-  const auto it = limiters_.find(exchange);
-  return it == limiters_.end() ? 0.0 : it->second.utilisation(now_seconds());
+  const ExchangeOps* ops = ops_for(exchange);
+  return ops == nullptr ? 0.0 : ops->rate_limits->utilisation(*exchanges_, now_seconds());
 }
 
 // ---------------------------------------------------------------------------
@@ -142,7 +151,8 @@ void EmsService::place_order(const std::string& exchange,
     return;
   }
 
-  if (std::string why; rate_limited(exchange, *ops, RateLimiter::Kind::kNewOrder, why)) {
+  if (std::string why;
+      rate_limited(exchange, *ops, RequestKind::kPlace, request.instrument, why)) {
     callback(OrderResult{false, std::nullopt, why});
     return;
   }
@@ -150,15 +160,16 @@ void EmsService::place_order(const std::string& exchange,
   if (risk_ != nullptr) {
     if (const auto refused = risk_->check_new_order(exchange, request, now_seconds())) {
       util::get_metrics().inc_order_place_failure(exchange, "risk_" + refused->code);
-      AXON_LOG_WARN(log(), "[{}] risk refused {} {}: {}", exchange,
-                    request.internal_order_id, request.instrument, refused->message);
+      AXON_LOG_WARN(log(), "[%s] risk refused %s %s: %s", exchange.c_str(),
+                    request.internal_order_id.c_str(), request.instrument.c_str(),
+                    refused->message.c_str());
       callback(OrderResult{false, std::nullopt, "risk: " + refused->message});
       return;
     }
   }
 
   if (place_via_websocket(exchange, *ops, request, callback)) {
-    limiter(exchange, *ops).record(now_seconds());
+    ops->rate_limits->record(*exchanges_, RequestKind::kPlace, request.instrument, now_seconds());
     remember_submission(key);
     if (risk_ != nullptr) {
       // Counted from the moment it leaves, not from the ack: a burst sent
@@ -311,13 +322,13 @@ void EmsService::cancel_order(const std::string& exchange,
     return;
   }
 
-  if (std::string why; rate_limited(exchange, *ops, RateLimiter::Kind::kCancel, why)) {
+  if (std::string why; rate_limited(exchange, *ops, RequestKind::kCancel, symbol, why)) {
     callback(false, why);
     return;
   }
 
   if (cancel_via_websocket(exchange, *ops, order_id, symbol, callback)) {
-    limiter(exchange, *ops).record(now_seconds());
+    ops->rate_limits->record(*exchanges_, RequestKind::kCancel, symbol, now_seconds());
     return;
   }
   callback(false, order_entry_unavailable(exchange, *ops));
@@ -360,7 +371,8 @@ void EmsService::modify_order(const std::string& exchange,
     existing = std::move(*found);
   }
 
-  if (std::string why; rate_limited(exchange, *ops, RateLimiter::Kind::kNewOrder, why)) {
+  if (std::string why;
+      rate_limited(exchange, *ops, RequestKind::kModify, existing.instrument, why)) {
     callback(OrderResult{false, std::nullopt, why});
     return;
   }
@@ -369,15 +381,16 @@ void EmsService::modify_order(const std::string& exchange,
     if (const auto refused =
             risk_->check_modify(exchange, existing, amount, price, now_seconds())) {
       util::get_metrics().inc_order_place_failure(exchange, "risk_" + refused->code);
-      AXON_LOG_WARN(log(), "[{}] risk refused amend of {}: {}", exchange, order_id,
-                    refused->message);
+      AXON_LOG_WARN(log(), "[%s] risk refused amend of %s: %s", exchange.c_str(),
+                    order_id.c_str(), refused->message.c_str());
       callback(OrderResult{false, std::nullopt, "risk: " + refused->message});
       return;
     }
   }
 
   if (modify_via_websocket(exchange, *ops, existing, amount, price, callback)) {
-    limiter(exchange, *ops).record(now_seconds());
+    ops->rate_limits->record(*exchanges_, RequestKind::kModify, existing.instrument,
+                             now_seconds());
     return;
   }
   callback(
@@ -397,18 +410,18 @@ void EmsService::on_rpc_reply(const std::string& exchange, std::int64_t id,
     ops->read_rate_limits(payload, *exchanges_, core::wall_clock_ns() / 1'000'000LL,
                           feedback);
     if (!feedback.usage.empty() || feedback.throttled) {
-      limiter(exchange, *ops).observe(feedback, now_seconds());
+      ops->rate_limits->observe(*exchanges_, feedback, now_seconds());
     }
     if (feedback.throttled) {
       util::get_metrics().inc_order_place_failure(exchange, "exchange_throttled");
       if (feedback.retry_after_seconds > 0.0) {
-        AXON_LOG_ERROR(log(), "[{}] the exchange throttled this account; order entry "
-                              "paused for {:.1f}s",
-                       exchange, feedback.retry_after_seconds);
+        AXON_LOG_ERROR(log(), "[%s] the exchange throttled this account; order entry "
+                              "paused for %.1fs",
+                       exchange.c_str(), feedback.retry_after_seconds);
       } else {
-        AXON_LOG_ERROR(log(), "[{}] the exchange throttled this account without saying "
+        AXON_LOG_ERROR(log(), "[%s] the exchange throttled this account without saying "
                               "for how long; order entry briefly paused",
-                       exchange);
+                       exchange.c_str());
       }
     }
   }
@@ -464,6 +477,7 @@ void EmsService::remember_submission(const std::string& key) {
 }
 
 void EmsService::poll() {
+  load_reference();
   if (pending_.empty()) {
     return;
   }
@@ -475,7 +489,7 @@ void EmsService::poll() {
     }
     // A reply that never came. Answering with a timeout beats leaving a
     // strategy blocked forever on a request the exchange silently dropped.
-    AXON_LOG_WARN(log(), "request {} timed out", it->first);
+    AXON_LOG_WARN(log(), "request %s timed out", it->first.c_str());
     util::get_metrics().inc_order_place_failure(it->second.exchange, "timeout");
     if (it->second.order_callback) {
       // Sent, unanswered: the exchange may well have acted on it. Unknown, not

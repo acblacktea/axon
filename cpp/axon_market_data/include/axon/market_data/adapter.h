@@ -9,7 +9,7 @@
 #include <unordered_map>
 
 #include <simdjson.h>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/metrics.h"
 #include "axon/market_data/models.h"
@@ -66,10 +66,10 @@ public:
 protected:
     BaseAdapter(std::string name,
                 EventCallback on_event,
-                std::shared_ptr<spdlog::logger> logger)
+                axon::log::Logger logger)
         : exchange_name_(std::move(name))
         , on_event_(std::move(on_event))
-        , logger_(logger ? std::move(logger) : spdlog::default_logger()) {}
+        , logger_(std::move(logger)) {}
 
     // Per topic: the Prometheus handle, plus a plain local counter. The
     // counter is not redundant with the Prometheus one -- reading a count back
@@ -112,18 +112,19 @@ public:
                 ++total;
                 if (slots[i].events != 0) continue;
                 ++silent;
-                logger_->warn(
-                    "[{}] SILENT: subscribed to {}.{} but no data has arrived. "
+                const std::string_view dt = to_string(static_cast<DataType>(i));
+                AXON_LOG_WARN(logger_,
+                    "[%s] SILENT: subscribed to %.*s.%s but no data has arrived. "
                     "The venue acknowledged the subscription -- that proves "
                     "nothing. Check the stream name, and whether this network "
                     "is served that stream.",
-                    exchange_name_, to_string(static_cast<DataType>(i)),
-                    to_unified_symbol(exchange_sym));
+                    exchange_name_.c_str(), static_cast<int>(dt.size()), dt.data(),
+                    to_unified_symbol(exchange_sym).c_str());
             }
         }
         if (silent != 0)
-            logger_->warn("[{}] {} of {} subscribed topics are silent",
-                          exchange_name_, silent, total);
+            AXON_LOG_WARN(logger_, "[%s] %zu of %zu subscribed topics are silent",
+                          exchange_name_.c_str(), silent, total);
     }
 
 protected:
@@ -140,7 +141,7 @@ protected:
             handler();
         } catch (const std::exception& e) {
             get_metrics().inc_parse_error(exchange_name_);
-            logger_->warn("[{}] dropped malformed frame: {}", exchange_name_, e.what());
+            AXON_LOG_WARN(logger_, "[%s] dropped malformed frame: %s", exchange_name_.c_str(), e.what());
         }
     }
 
@@ -178,7 +179,7 @@ protected:
 
     std::string                     exchange_name_;
     EventCallback                   on_event_;
-    std::shared_ptr<spdlog::logger> logger_;
+    axon::log::Logger logger_;
 
     // exchange symbol -> unified symbol
     std::unordered_map<std::string, std::string> sym_to_unified_;

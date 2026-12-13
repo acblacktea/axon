@@ -25,7 +25,7 @@ bool FillStore::add_fill(const models::Fill& fill) {
   try {
     inserted = repository_->save(fill);
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log(), "failed to persist fill {}: {}", fill.trade_id, e.what());
+    AXON_LOG_ERROR(log(), "failed to persist fill %s: %s", fill.trade_id.c_str(), e.what());
     util::get_metrics().inc_db_write_failure("fills");
     return false;
   }
@@ -38,17 +38,17 @@ bool FillStore::add_fill(const models::Fill& fill) {
   }
 
   ++accepted_;
-  AXON_LOG_INFO(log(), "fill {} order={} {} {} amount={} price={} {} fee={} {}",
-                  fill.trade_id, fill.order_id, fill.instrument,
-                  models::to_string(fill.side), fill.amount.to_string(),
-                  fill.price.to_string(), models::to_string(fill.liquidity),
-                  fill.fee.to_string(), fill.fee_currency);
+  AXON_LOG_INFO(log(), "fill %s order=%s %s %.*s amount=%s price=%s %.*s fee=%s %s",
+                  fill.trade_id.c_str(), fill.order_id.c_str(), fill.instrument.c_str(),
+                  AXON_SV(models::to_string(fill.side)), fill.amount.to_string().c_str(),
+                  fill.price.to_string().c_str(), AXON_SV(models::to_string(fill.liquidity)),
+                  fill.fee.to_string().c_str(), fill.fee_currency.c_str());
 
   for (const auto& callback : callbacks_) {
     try {
       callback(fill);
     } catch (const std::exception& e) {
-      AXON_LOG_ERROR(log(), "fill callback threw: {}", e.what());
+      AXON_LOG_ERROR(log(), "fill callback threw: %s", e.what());
     }
   }
   return true;
@@ -78,8 +78,8 @@ void PortfolioStore::update_account(const models::AccountSummary& account) {
   try {
     account_repo_->save(account);
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log(), "failed to persist account {}/{}: {}", account.exchange,
-                     account.currency, e.what());
+    AXON_LOG_ERROR(log(), "failed to persist account %s/%s: %s", account.exchange.c_str(),
+                     account.currency.c_str(), e.what());
     util::get_metrics().inc_db_write_failure("accounts");
   }
 
@@ -98,7 +98,7 @@ void PortfolioStore::update_account(const models::AccountSummary& account) {
     try {
       cb(account);
     } catch (const std::exception& e) {
-      AXON_LOG_ERROR(log(), "account callback threw: {}", e.what());
+      AXON_LOG_ERROR(log(), "account callback threw: %s", e.what());
     }
   }
 }
@@ -114,7 +114,7 @@ void PortfolioStore::update_positions(const std::string& exchange,
     try {
       position_repo_->save(p);
     } catch (const std::exception& e) {
-      AXON_LOG_ERROR(log(), "failed to persist position {}: {}", p.instrument,
+      AXON_LOG_ERROR(log(), "failed to persist position %s: %s", p.instrument.c_str(),
                        e.what());
       util::get_metrics().inc_db_write_failure("positions");
     }
@@ -124,7 +124,7 @@ void PortfolioStore::update_positions(const std::string& exchange,
     try {
       cb(positions);
     } catch (const std::exception& e) {
-      AXON_LOG_ERROR(log(), "position callback threw: {}", e.what());
+      AXON_LOG_ERROR(log(), "position callback threw: %s", e.what());
     }
   }
 }

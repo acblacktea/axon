@@ -169,6 +169,11 @@ Config load_config(const std::string& path) {
   config.metrics.host = get_or<std::string>(metrics, "host", "0.0.0.0");
   config.metrics.port = get_or(metrics, "port", 9100);
 
+  const YAML::Node logging = root["logging"];
+  config.logging.file = get_or<std::string>(logging, "file", "");
+  config.logging.level = get_or<std::string>(logging, "level", "info");
+  config.logging.retention_days = get_or(logging, "retention_days", 30u);
+
   // C++-only section; absent from a Python-authored file, which is fine.
   const YAML::Node cpp = root["cpp"];
   config.runtime.rx_buffer_bytes =

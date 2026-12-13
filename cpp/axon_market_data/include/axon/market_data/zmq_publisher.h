@@ -5,7 +5,7 @@
 #include <memory>
 
 #include <zmq.hpp>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/models.h"
 
@@ -14,7 +14,7 @@ namespace axon::market_data {
 class ZmqPublisher {
 public:
     explicit ZmqPublisher(const std::string& address,
-                          std::shared_ptr<spdlog::logger> logger = nullptr);
+                          axon::log::Logger logger = {});
     ~ZmqPublisher();
 
     ZmqPublisher(const ZmqPublisher&)            = delete;
@@ -33,7 +33,7 @@ private:
     bool send_frame(std::string_view data, zmq::send_flags flags);
 
     std::string                  address_;
-    std::shared_ptr<spdlog::logger> logger_;
+    axon::log::Logger logger_;
     std::unique_ptr<zmq::context_t> ctx_;
     std::unique_ptr<zmq::socket_t>  pub_;
     bool running_ = false;

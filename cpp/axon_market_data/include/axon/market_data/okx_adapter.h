@@ -9,7 +9,7 @@
 
 #include <boost/asio.hpp>
 #include <simdjson.h>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/adapter.h"
 #include "axon/market_data/config.h"
@@ -33,7 +33,7 @@ public:
     OkxAdapter(net::io_context& ioc,
                const ExchangeConfig& cfg,
                EventCallback on_event,
-               std::shared_ptr<spdlog::logger> logger = nullptr);
+               axon::log::Logger logger = {});
     ~OkxAdapter();
 
     void start() override;

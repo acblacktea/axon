@@ -6,10 +6,11 @@
 #include <vector>
 
 #include <boost/asio.hpp>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 #include "axon/market_data/adapter.h"
 #include "axon/market_data/binance_adapter.h"
+#include "axon/market_data/bitget_adapter.h"
 #include "axon/market_data/bybit_adapter.h"
 #include "axon/market_data/config.h"
 #include "axon/market_data/hyperliquid_adapter.h"
@@ -22,7 +23,7 @@ namespace axon::market_data {
 class Service {
 public:
     explicit Service(const AppConfig& cfg,
-                     std::shared_ptr<spdlog::logger> logger = nullptr);
+                     axon::log::Logger logger = {});
     ~Service();
 
     // Blocking – runs the io_context event loop.
@@ -34,7 +35,7 @@ private:
     void schedule_shm_tick();
 
     AppConfig                    cfg_;
-    std::shared_ptr<spdlog::logger> logger_;
+    axon::log::Logger logger_;
     boost::asio::io_context      ioc_;
     boost::asio::steady_timer    silent_check_;
     ZmqPublisher                 publisher_;

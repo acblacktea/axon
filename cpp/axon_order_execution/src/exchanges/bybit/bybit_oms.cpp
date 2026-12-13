@@ -199,7 +199,7 @@ class BybitTradeSession final : public ExchangeSession {
     const std::string_view frame(reinterpret_cast<const char*>(data), len);
     auto root = doc_.parse(frame.data(), len, capacity);
     if (!root.has_value()) {
-      AXON_LOG_WARN(log(), "[{}] unparseable trade reply", exchange_.name);
+      AXON_LOG_WARN(log(), "[%s] unparseable trade reply", exchange_.name.c_str());
       return true;
     }
 

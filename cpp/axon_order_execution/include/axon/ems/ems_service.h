@@ -45,6 +45,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 #include "axon/config.h"
 #include "axon/ems/rate_limiter.h"
@@ -101,6 +102,11 @@ class EmsService {
   // not. Null runs without a risk layer, which the engine warns about.
   void set_risk_manager(risk::RiskManager* risk) { risk_ = risk; }
 
+  // Whether `exchange` has the reference data its requests need (OKX: the
+  // instrument-code table). True for an exchange that needs none. An order
+  // sent before this is true is refused locally.
+  bool reference_ready(const std::string& exchange) const;
+
   // Routes an exchange reply that the session did not claim. Wired to
   // ExchangeSessionHandlers::on_rpc_reply.
   void on_rpc_reply(const std::string& exchange, std::int64_t id, bool success,
@@ -125,6 +131,15 @@ class EmsService {
   double rate_limit_utilisation(const std::string& exchange);
 
  private:
+  // Exchanges with a load_reference hook, resolved once so poll() does not
+  // look anything up by name.
+  struct ReferenceLoader {
+    const ExchangeOps* ops;
+    const ExchangeConfig* config;
+  };
+  std::vector<ReferenceLoader> reference_loaders_;
+  void load_reference();
+
   struct Pending {
     bool is_place = false;
     std::string exchange;
@@ -164,13 +179,10 @@ class EmsService {
 
   const ExchangeConfig* exchange_config(const std::string& name) const;
 
-  // The exchange's rate limiter, built on first use from the config's
-  // rate_limits or, failing that, the exchange's published defaults.
-  RateLimiter& limiter(const std::string& exchange, const ExchangeOps& ops);
-  // Refuses locally when the exchange's budget is spent. True = refused, with
-  // `why` filled in.
-  bool rate_limited(const std::string& exchange, const ExchangeOps& ops,
-                    RateLimiter::Kind kind, std::string& why);
+  // Refuses locally when the exchange's budget for this request is spent.
+  // True = refused, with `why` filled in.
+  bool rate_limited(const std::string& exchange, const ExchangeOps& ops, RequestKind kind,
+                    std::string_view symbol, std::string& why);
 
   Config config_;
   net::HttpClient* http_ = nullptr;
@@ -184,7 +196,6 @@ class EmsService {
   std::unique_ptr<ExchangeState> exchanges_;
   // Keyed by "exchange:rpc_id" so two exchanges cannot collide on an id.
   std::map<std::string, Pending> pending_;
-  std::map<std::string, RateLimiter> limiters_;
 
   // internal_order_ids handed to an exchange, so a resubmission is refused here
   // rather than becoming a second order. Removed again when the exchange

@@ -9,10 +9,16 @@ shm:
   name: axon_mds
   capacity_mb: 64               # ring size, a power of two
 
+runtime:
+  cpu_core: -1                  # pin the event loop to this CPU; -1 = no pinning
+  lock_memory: false            # mlockall; needs `ulimit -l unlimited` or root
+
 logging:
-  file: "logs/axon_market_data.log"   # rotated daily -> logs/axon_market_data_YYYY-MM-DD.log
+  # One file per local date -> logs/axon_market_data_YYYY-MM-DD.log, NanoLog
+  # binary: read with `nanolog_decompressor decompress <file>`. Empty: no log.
+  file: "logs/axon_market_data.log"
   level: info                   # trace / debug / info / warn / error / critical
-  max_files: 30                 # days of history to keep; 0 keeps everything
+  retention_days: 30            # days of files to keep; older ones are deleted. 0 keeps all
 
 # Log any topic that was subscribed but never delivered anything. A venue's
 # subscribe ack proves nothing: Binance answers {"result":null} even for a
@@ -68,6 +74,16 @@ exchanges:
         - ETH_USDT_PERP
       kline:
         - ETH_USDT_PERP
+
+  - name: bitget
+    # UTA (API v3) public depth. USDT-FUTURES holds crypto AND TradFi perps
+    # (TSLA_USDT_PERP, XAU_USDT_PERP, ...) in one symbol space.
+    # depth_levels picks the channel: <=5 books5, <=50 books50, else books (1000).
+    market_type: usdt_futures   # spot / usdt_futures / coin_futures
+    depth_levels: 50
+    subscriptions:
+      depth:
+        - BTC_USDT_PERP
 
   - name: hyperliquid
     # Perps are named by base asset (ETH_USD_PERP -> ETH); spot keeps both

@@ -7,9 +7,9 @@
 namespace axon::market_data {
 
 ZmqPublisher::ZmqPublisher(const std::string& address,
-                           std::shared_ptr<spdlog::logger> logger)
+                           axon::log::Logger logger)
     : address_(address)
-    , logger_(logger ? std::move(logger) : spdlog::default_logger()) {}
+    , logger_(std::move(logger)) {}
 
 ZmqPublisher::~ZmqPublisher() { stop(); }
 
@@ -34,7 +34,7 @@ void ZmqPublisher::start() {
     pub_->bind(address_);
 
     running_ = true;
-    logger_->info("ZMQ PUB bound on {}", address_);
+    AXON_LOG_INFO(logger_, "ZMQ PUB bound on %s", address_.c_str());
 }
 
 void ZmqPublisher::stop() {
@@ -48,7 +48,7 @@ void ZmqPublisher::stop() {
         ctx_->close();
         ctx_.reset();
     }
-    logger_->info("ZMQ PUB stopped");
+    AXON_LOG_INFO(logger_, "ZMQ PUB stopped");
 }
 
 void ZmqPublisher::publish(const MarketDataEvent& event) {
@@ -80,7 +80,7 @@ void ZmqPublisher::publish(const MarketDataEvent& event) {
         if (!delivered) get_metrics().inc_publish_failure(event.exchange);
     } catch (const zmq::error_t& e) {
         get_metrics().inc_publish_failure(event.exchange);
-        logger_->warn("ZMQ send failed: {}", e.what());
+        AXON_LOG_WARN(logger_, "ZMQ send failed: %s", e.what());
     }
 }
 

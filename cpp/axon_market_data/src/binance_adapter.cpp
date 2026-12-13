@@ -54,7 +54,7 @@ static const Endpoints& endpoints_for(MarketType mt) {
 BinanceAdapter::BinanceAdapter(net::io_context& ioc,
                                const ExchangeConfig& cfg,
                                EventCallback on_event,
-                               std::shared_ptr<spdlog::logger> logger)
+                               axon::log::Logger logger)
     : BaseAdapter("binance_" + std::string(to_string(cfg.market_type)),
                   std::move(on_event), std::move(logger))
     , ioc_(ioc)
@@ -141,8 +141,8 @@ std::string BinanceAdapter::stream_name(const std::string& exch, DataType dt) co
 void BinanceAdapter::start() {
     if (running_) return;
     running_ = true;
-    logger_->info("[{}] starting ({} streams, depth_levels={} via REST limit={})",
-                  exchange_name_, all_streams_.size(), depth_levels_, rest_depth_limit_);
+    AXON_LOG_INFO(logger_, "[%s] starting (%zu streams, depth_levels=%zu via REST limit=%d)",
+                  exchange_name_.c_str(), all_streams_.size(), depth_levels_, rest_depth_limit_);
     ws_client_->start();
 }
 
@@ -164,7 +164,7 @@ void BinanceAdapter::on_ws_state_change(bool connected) {
         // (Re)subscribe after connect
         net::co_spawn(ioc_, subscribe_streams(), net::detached);
     } else {
-        logger_->warn("[{}] disconnected, clearing sync state", exchange_name_);
+        AXON_LOG_WARN(logger_, "[%s] disconnected, clearing sync state", exchange_name_.c_str());
         // Every depth book is resynced from scratch on the next subscribe, so
         // count one rebuild per symbol -- the same unit the gap counters use,
         // which keeps the reason breakdown comparable.
@@ -196,7 +196,7 @@ net::awaitable<void> BinanceAdapter::subscribe_streams() {
     msg += '}';
 
     co_await ws_client_->send(std::move(msg));
-    logger_->info("[{}] subscribed to {} streams", exchange_name_, all_streams_.size());
+    AXON_LOG_INFO(logger_, "[%s] subscribed to %zu streams", exchange_name_.c_str(), all_streams_.size());
 
     // Sync orderbooks
     for (auto& sym : depth_exchange_symbols_)
@@ -267,8 +267,9 @@ void BinanceAdapter::handle_depth_update(simdjson::ondemand::document& doc,
             int64_t target = join_target(last_id);
             if (final_update_id < target) return; // wholly older than the snapshot
             if (first_update_id > target) {
-                logger_->warn("[{}] {} snapshot too old: U={} > target={}",
-                              exchange_name_, symbol, first_update_id, target);
+                AXON_LOG_WARN(logger_, "[%s] %s snapshot too old: U=%lld > target=%lld",
+                              exchange_name_.c_str(), symbol.c_str(), static_cast<long long>(first_update_id),
+                              static_cast<long long>(target));
                 get_metrics().inc_resync(exchange_name_, ResyncReason::SnapshotTooOld);
                 schedule_sync(symbol);
                 return;
@@ -279,16 +280,18 @@ void BinanceAdapter::handle_depth_update(simdjson::ondemand::document& doc,
             if (has_field(pu_field)) {
                 int64_t prev_id = pu_field.get_int64().value();
                 if (prev_id != last_id) {
-                    logger_->warn("[{}] {} sequence gap: pu={} expected={}",
-                                  exchange_name_, symbol, prev_id, last_id);
+                    AXON_LOG_WARN(logger_, "[%s] %s sequence gap: pu=%lld expected=%lld",
+                                  exchange_name_.c_str(), symbol.c_str(), static_cast<long long>(prev_id),
+                                  static_cast<long long>(last_id));
                     get_metrics().inc_resync(exchange_name_, ResyncReason::SequenceGap);
                     schedule_sync(symbol);
                     return;
                 }
             } else {
                 if (first_update_id > last_id + 1) {
-                    logger_->warn("[{}] {} sequence gap: U={} expected<={}",
-                                  exchange_name_, symbol, first_update_id, last_id + 1);
+                    AXON_LOG_WARN(logger_, "[%s] %s sequence gap: U=%lld expected<=%lld",
+                                  exchange_name_.c_str(), symbol.c_str(), static_cast<long long>(first_update_id),
+                                  static_cast<long long>(last_id + 1));
                     get_metrics().inc_resync(exchange_name_, ResyncReason::SequenceGap);
                     schedule_sync(symbol);
                     return;
@@ -402,7 +405,8 @@ net::awaitable<void> BinanceAdapter::retry_sync(std::string exchange_symbol) {
 
 net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol) {
     try {
-        logger_->info("[{}] syncing orderbook for {}", exchange_name_, exchange_symbol);
+        AXON_LOG_INFO(logger_, "[%s] syncing orderbook for %s", exchange_name_.c_str(),
+                      exchange_symbol.c_str());
 
         std::string target = depth_path_;
         target += "?symbol=";
@@ -490,9 +494,10 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
 
                 if (!chained) {
                     if (first_id > join_id) {
-                        logger_->warn("[{}] {} buffer starts past the snapshot "
-                                      "(U={} > join={}), resyncing",
-                                      exchange_name_, exchange_symbol, first_id, join_id);
+                        AXON_LOG_WARN(logger_, "[%s] %s buffer starts past the snapshot "
+                                      "(U=%lld > join=%lld), resyncing",
+                                      exchange_name_.c_str(), exchange_symbol.c_str(),
+                                      static_cast<long long>(first_id), static_cast<long long>(join_id));
                         get_metrics().inc_resync(exchange_name_,
                                                  ResyncReason::SnapshotTooOld);
                         broken = true;
@@ -502,10 +507,10 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
                     bool contiguous = is_futures() ? (prev_id == chained_id)
                                                    : (first_id == chained_id + 1);
                     if (!contiguous) {
-                        logger_->warn("[{}] {} buffered events not contiguous "
-                                      "(U={} pu={} after u={}), resyncing",
-                                      exchange_name_, exchange_symbol,
-                                      first_id, prev_id, chained_id);
+                        AXON_LOG_WARN(logger_, "[%s] %s buffered events not contiguous "
+                                      "(U=%lld pu=%lld after u=%lld), resyncing",
+                                      exchange_name_.c_str(), exchange_symbol.c_str(),
+                                      static_cast<long long>(first_id), static_cast<long long>(prev_id), static_cast<long long>(chained_id));
                         get_metrics().inc_resync(exchange_name_,
                                                  ResyncReason::SequenceGap);
                         broken = true;
@@ -534,8 +539,8 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
                 chained    = true;
                 chained_id = final_id;
             } catch (const std::exception& e) {
-                logger_->warn("[{}] {} malformed buffered event ({}), resyncing",
-                              exchange_name_, exchange_symbol, e.what());
+                AXON_LOG_WARN(logger_, "[%s] %s malformed buffered event (%s), resyncing",
+                              exchange_name_.c_str(), exchange_symbol.c_str(), e.what());
                 get_metrics().inc_parse_error(exchange_name_);
                 get_metrics().inc_resync(exchange_name_, ResyncReason::SequenceGap);
                 broken = true;
@@ -564,14 +569,15 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
         emit(DataType::Depth, exchange_symbol, "snapshot",
              synced_ob.snapshot(depth_levels_));
 
-        logger_->info("[{}] orderbook synced for {} (seq={})",
-                      exchange_name_, exchange_symbol, synced_ob.sequence);
+        AXON_LOG_INFO(logger_, "[%s] orderbook synced for %s (seq=%lld)",
+                      exchange_name_.c_str(), exchange_symbol.c_str(),
+                      static_cast<long long>(synced_ob.sequence));
 
     } catch (const std::exception& e) {
         get_metrics().inc_rest_snapshot_failure(exchange_name_);
         get_metrics().inc_resync(exchange_name_, ResyncReason::SnapshotFailed);
-        logger_->error("[{}] sync_orderbook {} failed: {}",
-                       exchange_name_, exchange_symbol, e.what());
+        AXON_LOG_ERROR(logger_, "[%s] sync_orderbook %s failed: %s",
+                       exchange_name_.c_str(), exchange_symbol.c_str(), e.what());
         // The symbol stays in `syncing_` until the retry, exactly as on the
         // replay-failure path: live diffs keep buffering instead of being
         // applied to a book that no snapshot has seeded, and nothing is

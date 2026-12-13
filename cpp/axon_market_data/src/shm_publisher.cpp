@@ -40,10 +40,10 @@ std::span<const std::byte> bytes_of(const std::vector<T>& v) {
 
 } // namespace
 
-ShmPublisher::ShmPublisher(const ShmConfig& config, std::shared_ptr<spdlog::logger> logger)
-    : logger_(logger ? std::move(logger) : spdlog::default_logger())
+ShmPublisher::ShmPublisher(const ShmConfig& config, axon::log::Logger logger)
+    : logger_(std::move(logger))
     , writer_(config.name, config.capacity_mb << 20) {
-    logger_->info("shared-memory feed: /dev/shm/{} ({} MiB ring)", config.name,
+    AXON_LOG_INFO(logger_, "shared-memory feed: /dev/shm/%s (%zu MiB ring)", config.name.c_str(),
                   config.capacity_mb);
 }
 
@@ -113,8 +113,10 @@ void ShmPublisher::refuse(const MarketDataEvent& event, const char* why) {
     // The first few, not every one: a misconfigured symbol would otherwise
     // log on every message.
     if (++refused_ <= 10) {
-        logger_->warn("shm: {}.{}.{} not written to shared memory ({}); ZMQ still has it",
-                      event.exchange, to_string(event.data_type), event.symbol, why);
+        const std::string_view dt = to_string(event.data_type);
+        AXON_LOG_WARN(logger_, "shm: %s.%.*s.%s not written to shared memory (%s); ZMQ still has it",
+                      event.exchange.c_str(), static_cast<int>(dt.size()), dt.data(),
+                      event.symbol.c_str(), why);
     }
 }
 

@@ -11,8 +11,8 @@ std::unique_ptr<ExchangeRest> make_exchange_rest(const ExchangeConfig& exchange_
                                            net::HttpClient* http) {
   const OmsExchange* exchange = oms_exchange_for(exchange_config.name);
   if (exchange == nullptr) {
-    AXON_LOG_ERROR(util::get_logger("oms.rest"), "no REST implementation for exchange_config '{}'",
-                   exchange_config.name);
+    AXON_LOG_ERROR(util::get_logger("oms.rest"), "no REST implementation for exchange_config '%s'",
+                   exchange_config.name.c_str());
     return nullptr;
   }
   return exchange->make_rest(exchange_config, http);

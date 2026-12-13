@@ -25,6 +25,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -320,7 +321,7 @@ class Harness {
 
   // A post-only buy far enough below the touch that it rests, inside the
   // exchange's PERCENT_PRICE band (0.95x).
-  OrderRequest resting_buy(const std::string& label, double discount = 0.97) {
+  OrderRequest passive_buy(const std::string& label, double discount = 0.97) {
     auto t = ticker();
     EXPECT_TRUE(t.has_value());
     const double px = t ? t->best_bid_price.to_double() * discount : 0;
@@ -414,8 +415,8 @@ class BinanceTestnet : public ::testing::Test {
   }
 
   // Places a resting order and returns its exchange id, or fails the test.
-  std::string place_resting(const std::string& label, double discount = 0.97) {
-    const auto req = h_->resting_buy(label, discount);
+  std::string place_passive(const std::string& label, double discount = 0.97) {
+    const auto req = h_->passive_buy(label, discount);
     const auto r = h_->place(req);
     EXPECT_TRUE(r.success) << r.error;
     const auto id = h_->order_id_for(label);
@@ -439,13 +440,15 @@ TEST_F(BinanceTestnet, FeedAndTradeSessionsGoLive) {
 }
 
 // Every signed REST read the reconcilers depend on. A signing mistake shows up
-// here as -1022.
+// here as -1022. positionRisk v3 lists only symbols with a position or open
+// orders, so a flat account legitimately returns none: only the absence of an
+// error is asserted. That the position itself is read correctly is covered by
+// MarketOrderFillIsReportedAndReconcilable.
 TEST_F(BinanceTestnet, SignedRestReadsAreAccepted) {
   auto [orders, oerr] = h_->open_orders();
   EXPECT_EQ(oerr, "");
   auto [positions, perr] = h_->positions();
   EXPECT_EQ(perr, "");
-  EXPECT_FALSE(positions.empty());
   auto [trades, terr] = h_->user_trades(now_ms() - 3600'000);
   EXPECT_EQ(terr, "");
 }
@@ -463,8 +466,8 @@ TEST_F(BinanceTestnet, TickerHasATwoSidedBook) {
 
 TEST_F(BinanceTestnet, PlacedOrderIsAcceptedAndReportedOnTheFeed) {
   const auto label = fresh_label("p");
-  const auto req = h_->resting_buy(label);
-  const auto id = place_resting(label);
+  const auto req = h_->passive_buy(label);
+  const auto id = place_passive(label);
   ASSERT_FALSE(id.empty());
 
   ASSERT_TRUE(h_->await_status(id, OrderStatus::kOpen)) << "no NEW on the user data stream";
@@ -490,7 +493,7 @@ TEST_F(BinanceTestnet, PlacedOrderIsAcceptedAndReportedOnTheFeed) {
 }
 
 TEST_F(BinanceTestnet, CancelIsAcceptedAndReportedOnTheFeed) {
-  const auto id = place_resting(fresh_label("c"));
+  const auto id = place_passive(fresh_label("c"));
   ASSERT_FALSE(id.empty());
   ASSERT_TRUE(h_->await_status(id, OrderStatus::kOpen)) << id << " never open; saw " << h_->seen();
 
@@ -510,7 +513,7 @@ TEST_F(BinanceTestnet, CancelIsAcceptedAndReportedOnTheFeed) {
 // order.modify needs price AND quantity; the EMS fills the omitted one from
 // the order it already knows.
 TEST_F(BinanceTestnet, ModifyMovesThePriceAndKeepsTheQuantity) {
-  const auto id = place_resting(fresh_label("m"));
+  const auto id = place_passive(fresh_label("m"));
   ASSERT_FALSE(id.empty());
   ASSERT_TRUE(h_->await_status(id, OrderStatus::kOpen));
   const auto before = *h_->latest(id);
@@ -536,7 +539,7 @@ TEST_F(BinanceTestnet, PostOnlyThatWouldCrossNeverFills) {
   const auto label = fresh_label("x");
   auto t = h_->ticker();
   ASSERT_TRUE(t.has_value());
-  auto req = h_->resting_buy(label);
+  auto req = h_->passive_buy(label);
   req.price = *Price::from_string(to_step(t->best_ask_price.to_double() * 1.002, 0.1, 1));
   req.amount = *Qty::from_string(to_step(80.0 / t->best_ask_price.to_double() + 0.0001, 0.0001, 4));
 
@@ -559,7 +562,7 @@ TEST_F(BinanceTestnet, PostOnlyThatWouldCrossNeverFills) {
 // ===========================================================================
 
 TEST_F(BinanceTestnet, ExchangeRejectionCarriesTheExchangesReason) {
-  auto req = h_->resting_buy(fresh_label("r"));
+  auto req = h_->passive_buy(fresh_label("r"));
   req.amount = *Qty::from_string("0.00001");  // below LOT_SIZE stepSize 0.0001
   const auto r = h_->place(req);
   EXPECT_FALSE(r.success);
@@ -572,7 +575,7 @@ TEST_F(BinanceTestnet, ExchangeRejectionCarriesTheExchangesReason) {
 TEST_F(BinanceTestnet, BuyAboveThePercentPriceCapIsRejected) {
   auto t = h_->ticker();
   ASSERT_TRUE(t.has_value());
-  auto req = h_->resting_buy(fresh_label("b"));
+  auto req = h_->passive_buy(fresh_label("b"));
   req.price = *Price::from_string(to_step(t->best_ask_price.to_double() * 1.2, 0.1, 1));
   const auto r = h_->place(req);
   EXPECT_FALSE(r.success);
@@ -688,7 +691,7 @@ TEST_F(BinanceTestnet, MarketOrderFillIsReportedAndReconcilable) {
 // placed to what it later sees.
 TEST_F(BinanceTestnet, PlaceResultCarriesTheOrderId) {
   const auto label = fresh_label("g");
-  const auto r = h_->place(h_->resting_buy(label));
+  const auto r = h_->place(h_->passive_buy(label));
   ASSERT_TRUE(r.success) << r.error;
   const auto id = h_->order_id_for(label);
   ASSERT_TRUE(r.order.has_value()) << "OrderResult carries no order";
@@ -708,7 +711,7 @@ TEST_F(BinanceTestnet, PlaceResultCarriesTheOrderId) {
 // With no label, the exchange is given our internal_order_id and echoes it on
 // every update -- the handle that resolves an order whose reply was lost.
 TEST_F(BinanceTestnet, FeedUpdatesCarryTheInternalOrderId) {
-  auto req = h_->resting_buy("");
+  auto req = h_->passive_buy("");
   req.label.reset();
   const auto r = h_->place(req);
   ASSERT_TRUE(r.success) << r.error;
@@ -726,7 +729,7 @@ TEST_F(BinanceTestnet, FeedUpdatesCarryTheInternalOrderId) {
 // snapshot unseen: it must report the state, open or final.
 TEST_F(BinanceTestnet, SingleOrderLookupReportsOpenAndFinalState) {
   const auto label = fresh_label("l");
-  const auto id = place_resting(label);
+  const auto id = place_passive(label);
   ASSERT_FALSE(id.empty());
   ASSERT_TRUE(h_->await_status(id, OrderStatus::kOpen));
   const auto local = *h_->latest(id);
@@ -758,7 +761,7 @@ TEST_F(BinanceTestnet, SingleOrderLookupReportsOpenAndFinalState) {
 // order. The EMS refuses it before it is sent.
 TEST_F(BinanceTestnet, ResubmittingTheSameRequestIsRefused) {
   const auto label = fresh_label("d");
-  const auto req = h_->resting_buy(label);
+  const auto req = h_->passive_buy(label);
   const auto first = h_->place(req);
   ASSERT_TRUE(first.success) << first.error;
   const auto id = h_->order_id_for(label);
@@ -781,6 +784,208 @@ TEST_F(BinanceTestnet, ResubmittingTheSameRequestIsRefused) {
 
   h_->cancel(*id);
   h_->await_status(*id, OrderStatus::kCancelled);
+}
+
+// ===========================================================================
+// Scenarios: the whole life of one order, checked at every step
+// ===========================================================================
+
+// A limit order that cannot fill: place it, check what comes back, find it in
+// the open-orders snapshot, cancel it, and check the snapshot is back to what
+// it was. Orders already on the account are left alone and compared against.
+TEST_F(BinanceTestnet, ScenarioLimitOrderRestsIsListedAndCancels) {
+  auto ids_of = [](const std::vector<Order>& orders) {
+    std::vector<std::string> ids;
+    for (auto& o : orders) ids.push_back(o.order_id);
+    std::sort(ids.begin(), ids.end());
+    return ids;
+  };
+  auto [orders_before, berr] = h_->open_orders();
+  ASSERT_EQ(berr, "");
+  const auto before_ids = ids_of(orders_before);
+
+  // 1. Place, far from the touch.
+  const auto label = fresh_label("s");
+  const auto req = h_->passive_buy(label);
+  const auto r = h_->place(req);
+  ASSERT_TRUE(r.success) << r.error;
+  EXPECT_FALSE(r.outcome_unknown);
+  const auto id = h_->order_id_for(label);
+  ASSERT_TRUE(id.has_value()) << "the order-entry reply carried no order id for " << label;
+  // Binance's reply carries the order itself.
+  ASSERT_TRUE(r.order.has_value()) << "OrderResult carries no order";
+  EXPECT_EQ(r.order->order_id, *id);
+  EXPECT_EQ(r.order->instrument, kSymbol);
+  EXPECT_EQ(r.order->status, OrderStatus::kOpen);
+  EXPECT_EQ(r.order->side, OrderSide::kBuy);
+  ASSERT_TRUE(r.order->price.has_value());
+  EXPECT_EQ(r.order->price->raw(), req.price->raw());
+  EXPECT_EQ(r.order->amount.raw(), req.amount.raw());
+  EXPECT_EQ(r.order->filled_amount.raw(), 0);
+
+  ASSERT_TRUE(h_->await_status(*id, OrderStatus::kOpen)) << "never open; saw " << h_->seen();
+  {
+    const auto o = *h_->latest(*id);
+    EXPECT_EQ(o.order_id, *id);
+    EXPECT_EQ(o.instrument, kSymbol);
+    EXPECT_EQ(o.side, OrderSide::kBuy);
+    EXPECT_EQ(o.order_type, OrderType::kLimit);
+    ASSERT_TRUE(o.price.has_value());
+    EXPECT_EQ(o.price->raw(), req.price->raw());
+    EXPECT_EQ(o.amount.raw(), req.amount.raw());
+    EXPECT_EQ(o.filled_amount.raw(), 0);
+    EXPECT_EQ(o.internal_order_id.value_or(""), label);
+  }
+
+  // 2. The open-orders snapshot lists it, once, with the same fields, and
+  //    nothing else changed.
+  std::vector<Order> listed;
+  ASSERT_TRUE(eventually(h_, [&] {
+    std::string err;
+    std::tie(listed, err) = h_->open_orders();
+    return err.empty() && listed.size() == orders_before.size() + 1;
+  })) << "open orders: expected " << orders_before.size() + 1 << ", got " << listed.size();
+  int matches = 0;
+  for (auto& o : listed) {
+    if (o.order_id != *id) continue;
+    ++matches;
+    EXPECT_EQ(o.instrument, kSymbol);
+    EXPECT_EQ(o.side, OrderSide::kBuy);
+    EXPECT_EQ(o.order_type, OrderType::kLimit);
+    EXPECT_EQ(o.status, OrderStatus::kOpen);
+    ASSERT_TRUE(o.price.has_value());
+    EXPECT_EQ(o.price->raw(), req.price->raw());
+    EXPECT_EQ(o.amount.raw(), req.amount.raw());
+    EXPECT_EQ(o.filled_amount.raw(), 0);
+    EXPECT_EQ(o.internal_order_id.value_or(""), label);
+  }
+  EXPECT_EQ(matches, 1);
+
+  // 3. Cancel: accepted, reported cancelled on the feed, nothing filled.
+  const auto [ok, cerr] = h_->cancel(*id);
+  EXPECT_TRUE(ok) << cerr;
+  EXPECT_EQ(cerr, "");
+  ASSERT_TRUE(h_->await_status(*id, OrderStatus::kCancelled)) << "saw " << h_->seen();
+  EXPECT_EQ(h_->latest(*id)->filled_amount.raw(), 0);
+  EXPECT_EQ(h_->latest(*id)->instrument, kSymbol);
+
+  // 4. The snapshot is back to exactly what it was -- empty, on a clean account.
+  std::vector<std::string> after_ids;
+  EXPECT_TRUE(eventually(h_, [&] {
+    auto [orders, err] = h_->open_orders();
+    after_ids = ids_of(orders);
+    return err.empty() && after_ids == before_ids;
+  })) << "open orders after the cancel: " << after_ids.size() << ", before the test: "
+      << before_ids.size();
+}
+
+// A market order that fills: buy the minimum, check the order and the position
+// it creates, sell it back, and check the position is where it started --
+// gone, on a flat account.
+TEST_F(BinanceTestnet, ScenarioMarketOrderOpensAndClosesAPosition) {
+  auto position_row = [&]() -> std::optional<axon::models::Position> {
+    auto [ps, err] = h_->positions();
+    EXPECT_EQ(err, "");
+    for (auto& p : ps)
+      if (p.instrument == kSymbol && p.size.raw() != 0) return p;
+    return std::nullopt;
+  };
+  const auto before = h_->position_size();
+  ASSERT_TRUE(before.has_value()) << "positions unreadable";
+
+  auto t = h_->ticker();
+  ASSERT_TRUE(t.has_value());
+  // MIN_NOTIONAL is 50 USDT.
+  const auto qty = *Qty::from_string(
+      to_step(60.0 / t->best_ask_price.to_double() + 0.0001, 0.0001, 4));
+  auto market = [&](OrderSide side, const std::string& label) {
+    OrderRequest r;
+    r.instrument = kSymbol;
+    r.side = side;
+    r.order_type = OrderType::kMarket;
+    r.amount = qty;
+    r.label = label;
+    return r;
+  };
+  // Checks a market order from acceptance to its last fill.
+  auto expect_filled = [&](OrderSide side, const std::string& label) -> std::optional<std::string> {
+    const size_t fills_before = h_->fills().size();
+    const auto r = h_->place(market(side, label));
+    EXPECT_TRUE(r.success) << r.error;
+    EXPECT_FALSE(r.outcome_unknown);
+    if (!r.success) return std::nullopt;
+    const auto id = h_->order_id_for(label);
+    EXPECT_TRUE(id.has_value()) << "the order-entry reply carried no order id for " << label;
+    if (!id) return std::nullopt;
+    EXPECT_TRUE(h_->await_status(*id, OrderStatus::kFilled)) << "saw " << h_->seen();
+    const auto o = h_->latest(*id);
+    if (!o) return id;
+    EXPECT_EQ(o->instrument, kSymbol);
+    EXPECT_EQ(o->side, side);
+    EXPECT_EQ(o->order_type, OrderType::kMarket);
+    EXPECT_EQ(o->status, OrderStatus::kFilled);
+    EXPECT_EQ(o->amount.raw(), qty.raw());
+    EXPECT_EQ(o->filled_amount.raw(), qty.raw());
+    EXPECT_TRUE(o->average_price.has_value() && o->average_price->to_double() > 0)
+        << "a filled order reports no average price";
+    EXPECT_EQ(o->internal_order_id.value_or(""), label);
+    // Its fills arrive too, and add up.
+    Qty filled{};
+    h_->pump([&] {
+      filled = Qty{};
+      for (size_t i = fills_before; i < h_->fills().size(); ++i)
+        if (h_->fills()[i].order_id == *id) filled = filled + h_->fills()[i].amount;
+      return filled.raw() >= qty.raw();
+    }, 10s);
+    EXPECT_EQ(filled.raw(), qty.raw()) << "fills on the feed do not add up to the order";
+    return id;
+  };
+
+  // 1. Buy at market.
+  const auto buy_id = expect_filled(OrderSide::kBuy, fresh_label("o"));
+  ASSERT_TRUE(buy_id.has_value());
+
+  // Whatever fails below, do not leave the position open.
+  struct Unwind {
+    Harness* h;
+    std::function<OrderRequest()> make;
+    bool armed = true;
+    ~Unwind() {
+      if (!armed) return;
+      h->place(make());
+      h->pump_for(2s);
+    }
+  } unwind{h_, [&] { return market(OrderSide::kSell, fresh_label("u")); }};
+
+  // 2. The position snapshot shows it.
+  std::optional<double> opened;
+  EXPECT_TRUE(eventually(h_, [&] {
+    opened = h_->position_size();
+    return opened && std::abs(*opened - *before - qty.to_double()) < 1e-9;
+  })) << "position after the buy: " << opened.value_or(-1) << ", before: " << *before;
+  if (*before == 0.0) {
+    const auto row = position_row();
+    ASSERT_TRUE(row.has_value()) << "no position listed for " << kSymbol;
+    EXPECT_EQ(row->instrument, kSymbol);
+    EXPECT_EQ(row->direction, "buy");
+    EXPECT_EQ(row->size.raw(), qty.raw());
+    EXPECT_GT(row->average_price.to_double(), 0);
+  }
+
+  // 3. Sell it back.
+  unwind.armed = false;  // this IS the unwind; a second sell would go short
+  const auto sell_id = expect_filled(OrderSide::kSell, fresh_label("q"));
+  EXPECT_TRUE(sell_id.has_value());
+
+  // 4. The position is back where it started -- no row at all if it was flat.
+  std::optional<double> closed;
+  EXPECT_TRUE(eventually(h_, [&] {
+    closed = h_->position_size();
+    return closed && std::abs(*closed - *before) < 1e-9;
+  })) << "position after the sell: " << closed.value_or(-1) << ", before: " << *before;
+  if (*before == 0.0) {
+    EXPECT_FALSE(position_row().has_value()) << "a position is still listed for " << kSymbol;
+  }
 }
 
 }  // namespace

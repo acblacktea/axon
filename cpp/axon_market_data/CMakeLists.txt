@@ -13,9 +13,11 @@ find_package(simdjson CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
 find_package(cppzmq CONFIG REQUIRED)
 find_package(yaml-cpp CONFIG REQUIRED)
-find_package(spdlog CONFIG REQUIRED)
 find_package(prometheus-cpp CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
+
+# Shared logging layer (NanoLog underneath), also used by axon_order_execution.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../axon_log ${CMAKE_BINARY_DIR}/axon_log)
 
 option(AXON_MDS_BUILD_TESTS "Build unit tests" ON)
 
@@ -28,6 +30,7 @@ add_library(axon_market_data_core STATIC
     src/http_client.cpp
     src/binance_adapter.cpp
     src/okx_adapter.cpp
+    src/bitget_adapter.cpp
     src/bybit_adapter.cpp
     src/hyperliquid_adapter.cpp
     src/zmq_publisher.cpp
@@ -43,7 +46,7 @@ target_link_libraries(axon_market_data_core PUBLIC
     glaze::glaze
     cppzmq
     yaml-cpp::yaml-cpp
-    spdlog::spdlog
+    axon::log
     prometheus-cpp::pull
     OpenSSL::SSL
     OpenSSL::Crypto

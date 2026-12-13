@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cinttypes>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -166,7 +167,8 @@ class Engine {
   }
 
   void run() {
-    AXON_LOG_INFO(log_, "engine running; {} exchange session(s)", connections_->exchanges().size());
+    AXON_LOG_INFO(log_, "engine running; %zu exchange session(s)",
+                  connections_->exchanges().size());
 
     std::uint64_t iterations = 0;
     double last_report = seconds();
@@ -191,7 +193,7 @@ class Engine {
       axon::core::cpu_pause();
     }
 
-    AXON_LOG_INFO(log_, "engine stopping after {} iterations", iterations);
+    AXON_LOG_INFO(log_, "engine stopping after %" PRIu64 " iterations", iterations);
   }
 
   void stop() {
@@ -225,12 +227,12 @@ class Engine {
                     "NO PRE-TRADE RISK LIMITS ARE CONFIGURED (cpp.risk). Every order a "
                     "strategy sends will reach the exchange. Only the kill switch applies.");
     } else {
-      AXON_LOG_INFO(log_, "pre-trade risk: {} instrument override(s), {} orders/s/strategy",
+      AXON_LOG_INFO(log_, "pre-trade risk: %zu instrument override(s), %d orders/s/strategy",
                     config_.risk.instruments.size(),
                     config_.risk.max_orders_per_strategy_per_second);
     }
     if (config_.risk.max_loss.has_value()) {
-      AXON_LOG_INFO(log_, "loss limit: kill switch below PnL -{:.2f} (from now, and from "
+      AXON_LOG_INFO(log_, "loss limit: kill switch below PnL -%.2f (from now, and from "
                           "00:00 UTC each day)",
                     *config_.risk.max_loss);
     } else {
@@ -264,8 +266,8 @@ class Engine {
       if (ec) {
         // Fail closed: a check that could not run says nothing about the
         // file, and must never release a stop because of it.
-        AXON_LOG_WARN(log_, "cannot check kill switch file {}: {}",
-                      config_.risk.kill_switch_file, ec.message());
+        AXON_LOG_WARN(log_, "cannot check kill switch file %s: %s",
+                      config_.risk.kill_switch_file.c_str(), ec.message().c_str());
       } else {
         risk_.observe_kill_file(present, config_.risk.kill_switch_file);
       }
@@ -290,13 +292,13 @@ class Engine {
   // enough when working orders can still fill.
   void cancel_all_working_orders() {
     const auto working = oms_->active_orders();
-    AXON_LOG_ERROR(log_, "kill switch: cancelling {} working order(s)", working.size());
+    AXON_LOG_ERROR(log_, "kill switch: cancelling %zu working order(s)", working.size());
     for (const auto& order : working) {
       ems_->cancel_order(order.exchange, order.order_id,
                          [this, id = order.order_id](bool ok, const std::string& error) {
                            if (!ok) {
-                             AXON_LOG_ERROR(log_, "kill switch: cancel of {} failed: {}",
-                                            id, error);
+                             AXON_LOG_ERROR(log_, "kill switch: cancel of %s failed: %s",
+                                            id.c_str(), error.c_str());
                            }
                          });
     }
@@ -325,10 +327,11 @@ class Engine {
   // --- heartbeat -------------------------------------------------------------
   void heartbeat() {
     AXON_LOG_INFO(log_,
-                  "alive: {} orders cached, {} fills ({} dup), {} commands, {} events, [{}]",
+                  "alive: %zu orders cached, %" PRIu64 " fills (%" PRIu64 " dup), %" PRIu64
+                  " commands, %" PRIu64 " events, [%s]",
                   oms_->cached_order_count(), oms_->fills_accepted(), oms_->fills_duplicate(),
                   zmq_.commands_handled(), zmq_.events_published(),
-                  connections_->state_summary());
+                  connections_->state_summary().c_str());
     {
       const auto p = risk_.pnl(seconds());
       std::string usage;
@@ -336,19 +339,19 @@ class Engine {
         usage += fmt::format(" {}={:.0f}%", exchange,
                              ems_->rate_limit_utilisation(exchange) * 100.0);
       }
-      AXON_LOG_INFO(log_, "risk: PnL {:.2f}{}, rate limit used:{}{}", p.total,
-                    p.unvalued > 0 ? fmt::format(" ({} position(s) unvalued)", p.unvalued)
-                                   : std::string(),
-                    usage, risk_.kill_switch_engaged() ? ", KILL SWITCH ENGAGED" : "");
+      const std::string unvalued =
+          p.unvalued > 0 ? fmt::format(" ({} position(s) unvalued)", p.unvalued) : std::string();
+      AXON_LOG_INFO(log_, "risk: PnL %.2f%s, rate limit used:%s%s", p.total, unvalued.c_str(),
+                    usage.c_str(), risk_.kill_switch_engaged() ? ", KILL SWITCH ENGAGED" : "");
     }
     if (shm_.active()) {
       const auto hot = shm_.stats();
-      AXON_LOG_INFO(log_, "hot path: {} commands, {} events ({} dropped)",
+      AXON_LOG_INFO(log_, "hot path: %" PRIu64 " commands, %" PRIu64 " events (%" PRIu64 " dropped)",
                     hot.commands_received, hot.events_published, hot.events_dropped);
       // Only worth printing once something has been through it; an empty
       // histogram table in the log is noise.
       if (hot.commands_received > 0) {
-        AXON_LOG_INFO(log_, "hot command latency:\n{}", shm_.latency_report());
+        AXON_LOG_INFO(log_, "hot command latency:\n%s", shm_.latency_report().c_str());
       }
       publish_hot_latency();
     }
@@ -424,9 +427,11 @@ class Engine {
       }
       if (r.outcome_unknown) {
         // The update, if the order is live, is routed back to the strategy.
-        AXON_LOG_WARN(log_, "[{}] hot place {} outcome unknown: {}", exchange, id, r.error);
+        AXON_LOG_WARN(log_, "[%s] hot place %s outcome unknown: %s", exchange.c_str(),
+                      id.c_str(), r.error.c_str());
       } else {
-        AXON_LOG_WARN(log_, "[{}] hot place {} rejected: {}", exchange, id, r.error);
+        AXON_LOG_WARN(log_, "[%s] hot place %s rejected: %s", exchange.c_str(), id.c_str(),
+                      r.error.c_str());
       }
     });
   }
@@ -441,8 +446,9 @@ class Engine {
                          axon::util::get_metrics().observe_order_cancel_latency(
                              exchange, seconds() - started);
                          if (!success) {
-                           AXON_LOG_WARN(log_, "[{}] hot cancel of {} failed for {}: {}",
-                                         exchange, order_id, strategy, error);
+                           AXON_LOG_WARN(log_, "[%s] hot cancel of %s failed for %s: %s",
+                                         exchange.c_str(), order_id.c_str(), strategy.c_str(),
+                                         error.c_str());
                          }
                        });
   }
@@ -634,7 +640,7 @@ class Engine {
   }
 
   axon::Config config_;
-  std::shared_ptr<spdlog::logger> log_;
+  axon::log::Logger log_;
   // Declaration order is destruction order in reverse: everything that holds
   // a pointer into the connections (EMS sessions, OMS reconcilers) is
   // declared after them and so destroyed first.
@@ -662,9 +668,9 @@ int main(int argc, char** argv) {
     }
   }
 
+  // There is no console log: until the config names a file, lines go
+  // nowhere, so anything fatal before that is printed to stderr as well.
   axon::util::LoggingOptions logging;
-  logging.console = true;
-  axon::util::init_logging(logging);
   auto log = axon::util::get_logger("main");
 
   axon::Config config;
@@ -672,18 +678,39 @@ int main(int argc, char** argv) {
     config = axon::load_config(config_path);
     axon::apply_credentials_from_environment(config);
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log, "{}", e.what());
+    std::fprintf(stderr, "axon_engine: %s\n", e.what());
+    AXON_LOG_ERROR(log, "%s", e.what());
     return 1;
+  }
+
+  // Now the configured level and the daily file.
+  try {
+    logging.level = axon::util::parse_log_level(config.logging.level);
+    logging.file_path = config.logging.file;
+    logging.retention_days = config.logging.retention_days;
+    axon::util::init_logging(logging);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "axon_engine: logging: %s\n", e.what());
+    AXON_LOG_ERROR(log, "logging: %s", e.what());
+    return 1;
+  }
+  if (!config.logging.file.empty()) {
+    // Said on stderr too: nothing else will be printed there.
+    std::fprintf(stderr, "axon_engine: logging to %s (daily, %u days kept)\n",
+                 config.logging.file.c_str(), config.logging.retention_days);
+    AXON_LOG_INFO(log, "logging to %s (daily, %u days kept)", config.logging.file.c_str(),
+                  config.logging.retention_days);
   }
 
   try {
     axon::util::init_metrics(config.metrics);
     if (config.metrics.enabled) {
-      AXON_LOG_INFO(log, "metrics on http://{}:{}/metrics", config.metrics.host,
+      AXON_LOG_INFO(log, "metrics on http://%s:%d/metrics", config.metrics.host.c_str(),
                       config.metrics.port);
     }
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log, "{}", e.what());
+    std::fprintf(stderr, "axon_engine: %s\n", e.what());
+    AXON_LOG_ERROR(log, "%s", e.what());
     return 1;
   }
 
@@ -691,15 +718,15 @@ int main(int argc, char** argv) {
   // than pretending to have worked.
   if (config.runtime.lock_memory) {
     const auto r = axon::core::lock_all_memory();
-    AXON_LOG_INFO(log, "mlockall: {}", r.detail);
+    AXON_LOG_INFO(log, "mlockall: %s", r.detail.c_str());
   }
   if (config.runtime.engine_core >= 0) {
     const auto r =
         axon::core::pin_current_thread_to_core(config.runtime.engine_core);
-    AXON_LOG_INFO(log, "core pinning: {}", r.detail);
+    AXON_LOG_INFO(log, "core pinning: %s", r.detail.c_str());
   }
   const auto& clock = axon::core::clock_info();
-  AXON_LOG_INFO(log, "clock: {} ({:.2f}ns resolution)", clock.source,
+  AXON_LOG_INFO(log, "clock: %s (%.2fns resolution)", clock.source,
                   clock.resolution_ns);
 
   std::signal(SIGINT, on_signal);
@@ -712,7 +739,8 @@ int main(int argc, char** argv) {
     engine.start();
     engine.run();
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log, "fatal: {}", e.what());
+    std::fprintf(stderr, "axon_engine: fatal: %s\n", e.what());
+    AXON_LOG_ERROR(log, "fatal: %s", e.what());
     engine.stop();
     return 1;
   }

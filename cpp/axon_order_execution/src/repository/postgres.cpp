@@ -336,7 +336,7 @@ void PostgresWriter::Impl::run() {
       // A failed batch is lost. Reconnecting and retrying it would risk
       // reordering rows against newer ones already queued; the exchange plus
       // reconciliation is the recovery path, not this table.
-      AXON_LOG_ERROR(log(), "batch write failed ({} rows): {}", batch.size(),
+      AXON_LOG_ERROR(log(), "batch write failed (%zu rows): %s", batch.size(),
                        e.what());
       std::lock_guard<std::mutex> lock(stats_mutex);
       stats.write_errors += batch.size();
@@ -351,7 +351,7 @@ void PostgresWriter::Impl::run() {
         stats.connected = true;
       } catch (const std::exception& reconnect_error) {
         stats.connected = false;
-        AXON_LOG_ERROR(log(), "reconnect failed: {}", reconnect_error.what());
+        AXON_LOG_ERROR(log(), "reconnect failed: %s", reconnect_error.what());
       }
     }
   }

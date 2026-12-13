@@ -111,9 +111,13 @@ std::size_t OkxBuilder::ws_unsubscribe(char* out, std::size_t cap,
 // ---------------------------------------------------------------------------
 std::size_t OkxBuilder::place_order_body(
     char* out, std::size_t cap, const models::OrderRequest& req) const noexcept {
+  const auto code = instrument_code(req.instrument);
+  if (!code.has_value()) {
+    return 0;
+  }
   Writer w(out, cap);
-  w.raw(R"({"instId":)");
-  w.json_string(req.instrument);
+  w.raw(R"({"instIdCode":)");
+  w.integer(*code);
   w.raw(R"(,"tdMode":")");
   w.raw(kTradeMode);
   w.raw(R"(","side":")");
@@ -171,10 +175,14 @@ std::size_t OkxBuilder::place_order_body(
 
 std::size_t OkxBuilder::cancel_order_body(char* out, std::size_t cap,
                                           std::string_view inst_id,
-                                          std::string_view order_id) noexcept {
+                                          std::string_view order_id) const noexcept {
+  const auto code = instrument_code(inst_id);
+  if (!code.has_value()) {
+    return 0;
+  }
   Writer w(out, cap);
-  w.raw(R"({"instId":)");
-  w.json_string(inst_id);
+  w.raw(R"({"instIdCode":)");
+  w.integer(*code);
   w.raw(R"(,"ordId":)");
   w.json_string(order_id);
   w.raw("}");
@@ -184,10 +192,14 @@ std::size_t OkxBuilder::cancel_order_body(char* out, std::size_t cap,
 std::size_t OkxBuilder::amend_order_body(
     char* out, std::size_t cap, std::string_view inst_id,
     std::string_view order_id, std::optional<core::Qty> amount,
-    std::optional<core::Price> price) noexcept {
+    std::optional<core::Price> price) const noexcept {
+  const auto code = instrument_code(inst_id);
+  if (!code.has_value()) {
+    return 0;
+  }
   Writer w(out, cap);
-  w.raw(R"({"instId":)");
-  w.json_string(inst_id);
+  w.raw(R"({"instIdCode":)");
+  w.integer(*code);
   w.raw(R"(,"ordId":)");
   w.json_string(order_id);
   if (amount.has_value()) {
@@ -207,10 +219,8 @@ std::size_t OkxBuilder::amend_order_body(
 // ---------------------------------------------------------------------------
 // WebSocket order entry.
 //
-// The envelope is the only new bytes: `args` is the REST body verbatim, so
-// these delegate rather than restating the field mapping. Writing it twice is
-// how the WebSocket path and the REST path drift apart, and a drift here means
-// two different orders depending on which transport was live.
+// The envelope is the only new bytes: `args` is one of the order-argument
+// objects above, so these delegate rather than restating the field mapping.
 namespace {
 
 // Writes {"id":"<id>","op":"<op>","args":[ and returns false if it did not fit.

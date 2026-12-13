@@ -27,97 +27,137 @@ using axon::core::Qty;
 using axon::ems::EmsService;
 using axon::ems::ExchangeState;
 using axon::ems::OrderResult;
-using axon::ems::RateLimiter;
 using axon::ems::RateLimitFeedback;
-using Kind = axon::ems::RateLimiter::Kind;
+using axon::ems::RequestKind;
+
+constexpr auto kPlace = RequestKind::kPlace;
+constexpr auto kCancel = RequestKind::kCancel;
+constexpr auto kModify = RequestKind::kModify;
+
+// Sends `n` requests of `kind` at time `t`, as the EMS does: check, then record.
+template <typename L>
+int send(L& l, RequestKind kind, int n, double t, std::string_view symbol = "BTCUSDT") {
+  int sent = 0;
+  for (int i = 0; i < n; ++i) {
+    if (l.check(kind, symbol, t).has_value()) break;
+    l.record(kind, symbol, t);
+    ++sent;
+  }
+  return sent;
+}
 
 // ===========================================================================
-// The limiter
+// The shared counting (one 5/s window: Deribit's)
 // ===========================================================================
 
 TEST(RateLimiter, NewOrdersStopAtTheHeadroom) {
-  RateLimiter l({{10.0, 10}}, 0.8);
-  for (int i = 0; i < 8; ++i) {
-    ASSERT_FALSE(l.check(Kind::kNewOrder, 0.0).has_value()) << "refused at " << i;
-    l.record(0.0);
-  }
-  const auto refused = l.check(Kind::kNewOrder, 0.0);
-  ASSERT_TRUE(refused.has_value());
-  EXPECT_NE(refused->find("8 requests in the last 10s against a limit of 10"),
-            std::string::npos)
-      << *refused;
+  axon::exchanges::deribit::DeribitRateLimiter l;
+  EXPECT_EQ(send(l, kPlace, 10, 0.0), 4);  // 80% of 5
+  const auto why = l.check(kPlace, "x", 0.0);
+  ASSERT_TRUE(why.has_value());
+  EXPECT_NE(why->find("headroom"), std::string::npos) << *why;
 }
 
-// When quoting has spent the budget, getting out must still be possible.
 TEST(RateLimiter, CancelsMayUseTheWholeBudget) {
-  RateLimiter l({{10.0, 10}}, 0.8);
-  for (int i = 0; i < 8; ++i) l.record(0.0);
-  ASSERT_TRUE(l.check(Kind::kNewOrder, 0.0).has_value());
-  EXPECT_FALSE(l.check(Kind::kCancel, 0.0).has_value());
-  l.record(0.0);
-  l.record(0.0);
-  EXPECT_TRUE(l.check(Kind::kCancel, 0.0).has_value()) << "10 of 10 is the limit";
+  axon::exchanges::deribit::DeribitRateLimiter l;
+  send(l, kPlace, 4, 0.0);
+  EXPECT_EQ(send(l, kCancel, 10, 0.0), 1);
 }
 
 TEST(RateLimiter, TheWindowSlides) {
-  RateLimiter l({{10.0, 10}}, 0.8);
-  for (int i = 0; i < 8; ++i) l.record(static_cast<double>(i));  // t = 0..7
-  EXPECT_TRUE(l.check(Kind::kNewOrder, 9.9).has_value());
-  // At t=10 the request from t=0 has left the window.
-  EXPECT_FALSE(l.check(Kind::kNewOrder, 10.0).has_value());
+  axon::exchanges::deribit::DeribitRateLimiter l;
+  send(l, kPlace, 4, 0.0);
+  EXPECT_TRUE(l.check(kPlace, "x", 0.5).has_value());
+  EXPECT_FALSE(l.check(kPlace, "x", 1.0).has_value());
 }
 
-TEST(RateLimiter, EveryWindowMustHaveRoom) {
-  RateLimiter l({{1.0, 100}, {60.0, 10}}, 1.0);
-  for (int i = 0; i < 10; ++i) l.record(static_cast<double>(i) * 2.0);
-  // The 1s window is empty by t=30; the minute window is full.
-  EXPECT_TRUE(l.check(Kind::kNewOrder, 30.0).has_value());
-}
-
-// Another process on the same account spends the same budget.
-TEST(RateLimiter, TheExchangesCountTightensOursForOneWindow) {
-  RateLimiter l({{10.0, 300}}, 0.8);
-  RateLimitFeedback f;
-  f.usage.push_back({10.0, 250, 300});
-  l.observe(f, 100.0);
-  EXPECT_TRUE(l.check(Kind::kNewOrder, 101.0).has_value());
-  // The report is good for one window, after which our own count rules again.
-  EXPECT_FALSE(l.check(Kind::kNewOrder, 110.5).has_value());
-}
-
-TEST(RateLimiter, TheExchangesLimitReplacesTheConfiguredOne) {
-  RateLimiter l({{10.0, 300}}, 1.0);
-  RateLimitFeedback f;
-  f.usage.push_back({10.0, 0, 5});  // a lower tier than configured
-  l.observe(f, 0.0);
-  for (int i = 0; i < 5; ++i) l.record(0.0);
-  EXPECT_TRUE(l.check(Kind::kNewOrder, 0.5).has_value());
+TEST(RateLimiter, ConfiguredAccountWindowsAddToTheExchangesRules) {
+  axon::ems::PerOperationRateLimiter l(1.0, 10);
+  l.configure({RateLimitRule{10.0, 5}});
+  EXPECT_EQ(send(l, kPlace, 10, 0.0), 4);
+  EXPECT_EQ(send(l, kCancel, 10, 0.0), 1) << "the account window binds cancels too";
 }
 
 TEST(RateLimiter, AThrottlePausesEverythingUntilRetryAfter) {
-  RateLimiter l({{10.0, 300}}, 0.8);
+  axon::exchanges::deribit::DeribitRateLimiter l;
   RateLimitFeedback f;
   f.throttled = true;
-  f.retry_after_seconds = 5.0;
-  l.observe(f, 100.0);
-  EXPECT_TRUE(l.check(Kind::kNewOrder, 104.9).has_value());
-  EXPECT_TRUE(l.check(Kind::kCancel, 104.9).has_value()) << "a 429 is about every request";
-  EXPECT_FALSE(l.check(Kind::kNewOrder, 105.0).has_value());
+  f.retry_after_seconds = 3.0;
+  l.observe(f, 0.0);
+  EXPECT_TRUE(l.check(kCancel, "x", 2.9).has_value());
+  EXPECT_FALSE(l.check(kCancel, "x", 3.0).has_value());
 }
 
 TEST(RateLimiter, AThrottleWithoutADurationStillPauses) {
-  RateLimiter l({{10.0, 300}}, 0.8);
+  axon::exchanges::deribit::DeribitRateLimiter l;
   RateLimitFeedback f;
   f.throttled = true;
   l.observe(f, 0.0);
-  EXPECT_TRUE(l.check(Kind::kNewOrder, 0.5).has_value());
-  EXPECT_FALSE(l.check(Kind::kNewOrder, 1.0).has_value());
+  EXPECT_TRUE(l.paused(0.5));
+  EXPECT_FALSE(l.paused(1.0));
 }
 
 TEST(RateLimiter, UtilisationIsTheBusiestWindow) {
-  RateLimiter l({{1.0, 10}, {60.0, 100}}, 1.0);
-  for (int i = 0; i < 5; ++i) l.record(0.0);
+  axon::ems::PerOperationRateLimiter l(1.0, 10);
+  send(l, kCancel, 5, 0.0);
+  send(l, kPlace, 2, 0.0);
   EXPECT_DOUBLE_EQ(l.utilisation(0.0), 0.5);
+}
+
+// ===========================================================================
+// How each exchange counts
+// ===========================================================================
+
+// Binance: a cancel costs request weight, not an order -- so a full order
+// budget does not stop it, and cancels do not eat into placing.
+TEST(RateLimiter, BinanceCancelsDoNotCountAsOrders) {
+  axon::exchanges::binance::BinanceRateLimiter l;
+  EXPECT_EQ(send(l, kPlace, 1000, 0.0), 240);  // 80% of 300 per 10s
+  EXPECT_EQ(send(l, kCancel, 50, 0.0), 50);
+  EXPECT_TRUE(l.check(kModify, "x", 0.0).has_value()) << "modify is an order";
+}
+
+TEST(RateLimiter, BinanceReportedCountsLandInTheirOwnBudget) {
+  axon::exchanges::binance::BinanceRateLimiter l;
+  RateLimitFeedback f;
+  f.usage.push_back({60.0, 2400, 2400, axon::exchanges::binance::BinanceRateLimiter::kWeight});
+  l.observe(f, 0.0);
+  EXPECT_TRUE(l.check(kCancel, "x", 0.0).has_value()) << "weight is spent";
+  EXPECT_FALSE(l.check(kPlace, "x", 0.0).has_value())
+      << "the weight minute must not be read as the order minute";
+}
+
+// Bitget and Bybit: place, cancel and modify each have their own budget.
+TEST(RateLimiter, PerOperationBudgetsAreIndependent) {
+  axon::ems::PerOperationRateLimiter l(1.0, 10);
+  EXPECT_EQ(send(l, kPlace, 20, 0.0), 8);
+  EXPECT_EQ(send(l, kModify, 20, 0.0), 8);
+  EXPECT_EQ(send(l, kCancel, 20, 0.0), 10);
+}
+
+TEST(RateLimiter, BybitReportedQuotaTightensOnlyItsOperation) {
+  axon::ems::PerOperationRateLimiter l(1.0, 10);
+  RateLimitFeedback f;
+  f.usage.push_back({1.0, 10, 10, static_cast<int>(kPlace)});
+  l.observe(f, 0.0);
+  EXPECT_TRUE(l.check(kPlace, "x", 0.0).has_value());
+  EXPECT_FALSE(l.check(kModify, "x", 0.0).has_value());
+}
+
+// OKX: each instrument has its own 60/2s per operation; the account caps new
+// and amended orders at 1000/2s across all of them.
+TEST(RateLimiter, OkxCountsPerInstrument) {
+  axon::exchanges::okx::OkxRateLimiter l;
+  EXPECT_EQ(send(l, kPlace, 100, 0.0, "BTC-USDT-SWAP"), 48);  // 80% of 60
+  EXPECT_EQ(send(l, kPlace, 100, 0.0, "ETH-USDT-SWAP"), 48);
+  EXPECT_EQ(send(l, kCancel, 100, 0.0, "BTC-USDT-SWAP"), 60);
+}
+
+TEST(RateLimiter, OkxAccountWideCapBindsAcrossInstruments) {
+  axon::exchanges::okx::OkxRateLimiter l;
+  int total = 0;
+  for (int i = 0; i < 40; ++i) total += send(l, kPlace, 48, 0.0, "I" + std::to_string(i));
+  EXPECT_EQ(total, 800);  // 80% of 1000, though each instrument had room
 }
 
 // ===========================================================================
@@ -135,26 +175,29 @@ RateLimitFeedback read(const char* exchange, std::string_view payload,
   return out;
 }
 
-TEST(ExchangeRateLimits, EveryExchangeHasDefaults) {
-  for (const char* name : {"binance", "bybit", "okx", "deribit"}) {
+TEST(ExchangeRateLimits, EveryExchangeHasALimiter) {
+  for (const char* name : {"binance", "bybit", "okx", "deribit", "bitget"}) {
     const auto* ops = axon::ems::ops_for(name);
     ASSERT_NE(ops, nullptr) << name;
-    EXPECT_FALSE(ops->default_rate_limits.empty()) << name;
+    EXPECT_NE(ops->rate_limits, nullptr) << name;
   }
 }
 
-TEST(ExchangeRateLimits, BinanceReadsTheOrderCountersAndSkipsRequestWeight) {
+TEST(ExchangeRateLimits, BinanceReadsTheOrderAndWeightCounters) {
   const auto f = read("binance", R"({"id":"1000001","status":200,"result":{"orderId":1},
 "rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400,"count":7},
 {"rateLimitType":"ORDERS","interval":"SECOND","intervalNum":10,"limit":300,"count":12},
 {"rateLimitType":"ORDERS","interval":"MINUTE","intervalNum":1,"limit":1200,"count":40}]})");
   EXPECT_FALSE(f.throttled);
-  ASSERT_EQ(f.usage.size(), 2u);
-  EXPECT_DOUBLE_EQ(f.usage[0].window_seconds, 10.0);
-  EXPECT_EQ(f.usage[0].used, 12);
-  EXPECT_EQ(f.usage[0].limit, 300);
-  EXPECT_DOUBLE_EQ(f.usage[1].window_seconds, 60.0);
-  EXPECT_EQ(f.usage[1].used, 40);
+  ASSERT_EQ(f.usage.size(), 3u);
+  EXPECT_EQ(f.usage[0].scope, axon::exchanges::binance::BinanceRateLimiter::kWeight);
+  EXPECT_EQ(f.usage[0].used, 7);
+  EXPECT_EQ(f.usage[1].scope, axon::exchanges::binance::BinanceRateLimiter::kOrders);
+  EXPECT_DOUBLE_EQ(f.usage[1].window_seconds, 10.0);
+  EXPECT_EQ(f.usage[1].used, 12);
+  EXPECT_EQ(f.usage[1].limit, 300);
+  EXPECT_DOUBLE_EQ(f.usage[2].window_seconds, 60.0);
+  EXPECT_EQ(f.usage[2].used, 40);
 }
 
 TEST(ExchangeRateLimits, BinanceA429CarriesItsRetryAfter) {
@@ -178,6 +221,7 @@ TEST(ExchangeRateLimits, BybitReadsTheQuotaHeader) {
   EXPECT_DOUBLE_EQ(f.usage[0].window_seconds, 1.0);
   EXPECT_EQ(f.usage[0].limit, 10);
   EXPECT_EQ(f.usage[0].used, 7);
+  EXPECT_EQ(f.usage[0].scope, static_cast<int>(RequestKind::kPlace));
   EXPECT_FALSE(f.throttled);
 }
 

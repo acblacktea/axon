@@ -16,8 +16,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
-#include <span>
+#include <string>
+#include <vector>
 #include <string_view>
 
 #include "axon/config.h"
@@ -26,10 +28,16 @@
 #include "axon/ems/rate_limiter.h"
 #include "axon/models/order.h"
 #include "axon/exchanges/binance/binance_builder.h"
+#include "axon/exchanges/binance/binance_rate_limit.h"
+#include "axon/exchanges/bitget/bitget_builder.h"
+#include "axon/exchanges/bitget/bitget_rate_limit.h"
 #include "axon/exchanges/bybit/bybit_builder.h"
+#include "axon/exchanges/bybit/bybit_rate_limit.h"
 #include "axon/exchanges/deribit/deribit_builder.h"
+#include "axon/exchanges/deribit/deribit_rate_limit.h"
 #include "axon/exchanges/common/json_view.h"
 #include "axon/exchanges/okx/okx_builder.h"
+#include "axon/exchanges/okx/okx_rate_limit.h"
 
 namespace axon::ems {
 
@@ -40,6 +48,7 @@ inline constexpr std::size_t kMaxRequestBytes = exchanges::bybit::kMaxRequestByt
 static_assert(kMaxRequestBytes >= exchanges::deribit::kMaxRequestBytes);
 static_assert(kMaxRequestBytes >= exchanges::okx::kMaxRequestBytes);
 static_assert(kMaxRequestBytes >= exchanges::binance::kMaxRequestBytes);
+static_assert(kMaxRequestBytes >= exchanges::bitget::kMaxRequestBytes);
 
 // Order-entry request ids start far above anything a session handshake
 // consumes.
@@ -68,8 +77,51 @@ struct ExchangeState {
   exchanges::okx::OkxBuilder okx{kEmsFirstRequestId};
   exchanges::bybit::BybitBuilder bybit{kEmsFirstRequestId};
   exchanges::binance::BinanceBuilder binance{kEmsFirstRequestId};
+  exchanges::bitget::BitgetBuilder bitget{kEmsFirstRequestId};
   // Reply parsing scratch: sized once, reused, never reallocated per reply.
   exchanges::Document reply_doc{64 * 1024};
+
+  // Reference data a builder depends on and an exchange's load_reference hook
+  // keeps fresh -- OKX's instrument codes today. `in_flight` and
+  // `next_attempt` (seconds, the EMS's clock) pace the fetch; `alive` lets a
+  // late HTTP callback see that this state is gone.
+  struct Reference {
+    bool in_flight = false;
+    double next_attempt = 0.0;
+  };
+  Reference okx_reference;
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+
+  // Each exchange's request limits, counted its own way (see rate_limiter.h).
+  exchanges::binance::BinanceRateLimiter binance_limits;
+  exchanges::okx::OkxRateLimiter okx_limits;
+  exchanges::bybit::BybitRateLimiter bybit_limits;
+  exchanges::bitget::BitgetRateLimiter bitget_limits;
+  exchanges::deribit::DeribitRateLimiter deribit_limits;
+};
+
+// The rate limiter of one exchange, reached through the ExchangeOps table:
+// one indirect call into a concrete type, inlined from there.
+struct RateLimitOps {
+  std::optional<std::string> (*check)(ExchangeState&, RequestKind, std::string_view symbol,
+                                      double now);
+  void (*record)(ExchangeState&, RequestKind, std::string_view symbol, double now);
+  void (*observe)(ExchangeState&, const RateLimitFeedback&, double now);
+  double (*utilisation)(ExchangeState&, double now);
+  void (*configure)(ExchangeState&, const std::vector<RateLimitRule>&);
+};
+
+template <auto Member>
+inline constexpr RateLimitOps kRateLimitOps{
+    [](ExchangeState& s, RequestKind k, std::string_view sym, double now) {
+      return (s.*Member).check(k, sym, now);
+    },
+    [](ExchangeState& s, RequestKind k, std::string_view sym, double now) {
+      (s.*Member).record(k, sym, now);
+    },
+    [](ExchangeState& s, const RateLimitFeedback& f, double now) { (s.*Member).observe(f, now); },
+    [](ExchangeState& s, double now) { return (s.*Member).utilisation(now); },
+    [](ExchangeState& s, const std::vector<RateLimitRule>& r) { (s.*Member).configure(r); },
 };
 
 // What a builder needs beyond the request itself. Passed to every exchange so the
@@ -116,10 +168,9 @@ struct ExchangeOps {
                                  const models::OrderRequest& request,
                                  ExchangeState& state);
 
-  // The exchange's published order-entry limits, used unless the config gives
-  // the account's own. Approximations of rules that are sometimes per symbol
-  // or credit-based; each exchange's file says what it simplified.
-  std::span<const RateLimitRule> default_rate_limits;
+  // The exchange's request limits: which windows each request counts
+  // against. See rate_limiter.h.
+  const RateLimitOps* rate_limits;
 
   // Reads what a reply -- success or error -- says about the account's
   // usage, and whether it says to stop. Null for an exchange that reports
@@ -130,6 +181,13 @@ struct ExchangeOps {
   // Applies the exchange's configuration to its builder once, at startup --
   // self-trade prevention today. Null for an exchange with nothing to set.
   void (*configure)(ExchangeState& state, const ExchangeConfig& config);
+
+  // Loads, and periodically reloads, reference data the builders cannot work
+  // without. Called at startup and then on every EmsService::poll(), so it
+  // must cost one comparison when there is nothing to do. Null for an
+  // exchange that needs none.
+  void (*load_reference)(ExchangeState& state, const ExchangeConfig& config,
+                         net::HttpClient& http, double now_seconds) = nullptr;
 };
 
 // The exchange this exchange name maps to, or nullptr if this build has no

@@ -13,7 +13,7 @@ namespace axon::market_data {
 HyperliquidAdapter::HyperliquidAdapter(net::io_context& ioc,
                                        const ExchangeConfig& cfg,
                                        EventCallback on_event,
-                                       std::shared_ptr<spdlog::logger> logger)
+                                       axon::log::Logger logger)
     : BaseAdapter("hyperliquid", std::move(on_event), std::move(logger))
     , ioc_(ioc)
     , cfg_(cfg)
@@ -23,8 +23,8 @@ HyperliquidAdapter::HyperliquidAdapter(net::io_context& ioc,
     fast_book_    = cfg_.depth_levels <= FAST_LEVELS;
     depth_levels_ = std::min(cfg_.depth_levels, fast_book_ ? FAST_LEVELS : SLOW_LEVELS);
     if (cfg_.depth_levels > SLOW_LEVELS)
-        logger_->info("[{}] depth_levels {} capped to {} — l2Book serves no more",
-                      exchange_name_, cfg_.depth_levels, SLOW_LEVELS);
+        AXON_LOG_INFO(logger_, "[%s] depth_levels %zu capped to %zu — l2Book serves no more",
+                      exchange_name_.c_str(), cfg_.depth_levels, SLOW_LEVELS);
 
     // One endpoint serves perps and spot; the coin name carries the market, so
     // market_type is unused here.
@@ -86,8 +86,8 @@ std::string HyperliquidAdapter::to_exchange_symbol(const std::string& unified) c
 void HyperliquidAdapter::start() {
     if (running_) return;
     running_ = true;
-    logger_->info("[{}] starting ({} subscriptions, depth_levels={} via l2Book fast={})",
-                  exchange_name_, subscriptions_.size(), depth_levels_,
+    AXON_LOG_INFO(logger_, "[%s] starting (%zu subscriptions, depth_levels=%zu via l2Book fast=%s)",
+                  exchange_name_.c_str(), subscriptions_.size(), depth_levels_,
                   fast_book_ ? "true" : "false");
     ws_client_->start();
 }
@@ -133,7 +133,7 @@ net::awaitable<void> HyperliquidAdapter::subscribe_all() {
         co_await ws_client_->send(std::move(msg));
     }
 
-    logger_->info("[{}] subscribed to {} channels", exchange_name_,
+    AXON_LOG_INFO(logger_, "[%s] subscribed to %zu channels", exchange_name_.c_str(),
                   subscriptions_.size());
 }
 
@@ -153,8 +153,10 @@ void HyperliquidAdapter::handle_message(std::string_view raw) {
         if (channel == "pong") return;
         if (channel == "error") {
             auto data = doc["data"];
-            logger_->error("[{}] server error: {}", exchange_name_,
-                           has_field(data) ? data.get_string().value() : "unknown");
+            const std::string_view err =
+                has_field(data) ? data.get_string().value() : std::string_view("unknown");
+            AXON_LOG_ERROR(logger_, "[%s] server error: %.*s", exchange_name_.c_str(),
+                           static_cast<int>(err.size()), err.data());
             return;
         }
         if (channel == "subscriptionResponse") return;

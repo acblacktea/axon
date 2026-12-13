@@ -31,7 +31,8 @@ ExchangeConnections::ExchangeConnections(const Config& config)
       std::stringstream pem;
       pem << in.rdbuf();
       tls_->add_trusted_certificate_pem(pem.str());
-      AXON_LOG_INFO(log(), "added extra trust anchor {}", config_.runtime.extra_ca_file);
+      AXON_LOG_INFO(log(), "added extra trust anchor %s",
+                    config_.runtime.extra_ca_file.c_str());
     }
   } else {
     // Loud, because a silently unverified connection to an exchange looks
@@ -66,11 +67,11 @@ void ExchangeConnections::start(ExchangeEventSink& feed, RpcReplyHandler rpc_rep
       feed.on_account(exchange, a);
     };
     handlers.on_live = [&feed, exchange] {
-      AXON_LOG_INFO(log(), "[{}] session live", exchange);
+      AXON_LOG_INFO(log(), "[%s] session live", exchange.c_str());
       feed.on_session_live(exchange);
     };
     handlers.on_error = [exchange](const std::string& what) {
-      AXON_LOG_WARN(log(), "[{}] {}", exchange, what);
+      AXON_LOG_WARN(log(), "[%s] %s", exchange.c_str(), what.c_str());
     };
     // Deribit and OKX send orders on this session, so their replies land here.
     handlers.on_rpc_reply = [rpc_replies, exchange](std::int64_t id, bool ok,
@@ -84,8 +85,8 @@ void ExchangeConnections::start(ExchangeEventSink& feed, RpcReplyHandler rpc_rep
     if (!session) {
       // Better a clear refusal at startup than a connection that never
       // authenticates for reasons nobody can see.
-      AXON_LOG_ERROR(log(), "exchange_config '{}' is configured but not supported by this build; "
-                            "skipping it", exchange);
+      AXON_LOG_ERROR(log(), "exchange_config '%s' is configured but not supported by this build; "
+                            "skipping it", exchange.c_str());
       rests_.erase(exchange);
       continue;
     }
@@ -103,7 +104,7 @@ void ExchangeConnections::start(ExchangeEventSink& feed, RpcReplyHandler rpc_rep
       rpc_replies(exchange, id, ok, payload, error);
     };
     trade_handlers.on_error = [exchange](const std::string& what) {
-      AXON_LOG_ERROR(log(), "[{}] ORDER ENTRY IS DOWN: {}", exchange, what);
+      AXON_LOG_ERROR(log(), "[%s] ORDER ENTRY IS DOWN: %s", exchange.c_str(), what.c_str());
     };
     if (auto trade = make_trade_session(exchange_config, config_.websocket, config_.runtime,
                                         tls_.get(), std::move(trade_handlers))) {

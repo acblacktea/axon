@@ -465,6 +465,49 @@ TEST(OkxParser, ParsesOrdersChannel) {
   EXPECT_EQ(o.exchange_ts_ns, 1786106096456LL * 1'000'000LL);
 }
 
+// The "fills" channel is refused to accounts below a VIP fee tier, so the
+// trade fields of an "orders" push are the engine's source of fills.
+TEST(OkxParser, OrdersPushCausedByATradeAlsoEmitsTheFill) {
+  exchanges::okx::OkxParser p;
+  Collector c;
+  const auto r = run(p, R"({"arg":{"channel":"orders","instType":"SWAP"},
+      "data":[{"instId":"BTC-USDT-SWAP","ordId":"OKX-1","clOrdId":"chase",
+      "side":"sell","ordType":"market","sz":"0.02","px":"",
+      "accFillSz":"0.02","avgPx":"64000.3","state":"filled",
+      "tradeId":"T-9","fillSz":"0.01","fillPx":"64000.5","fillTime":"1786106096400",
+      "fillFee":"-0.0032","fillFeeCcy":"USDT","fee":"-0.0064","feeCcy":"USDT",
+      "execType":"T","cTime":"1786106096123","uTime":"1786106096456"}]})",
+                     c);
+
+  ASSERT_EQ(r.kind, ExchangeMessageKind::kOrderUpdate) << (r.error ? r.error : "");
+  ASSERT_EQ(c.orders.size(), 1u);
+  ASSERT_EQ(c.fills.size(), 1u);
+  const auto& f = c.fills[0];
+  EXPECT_EQ(f.trade_id.view(), "T-9");
+  EXPECT_EQ(f.order_id.view(), "OKX-1");
+  EXPECT_EQ(f.instrument.view(), "BTC-USDT-SWAP");
+  EXPECT_EQ(static_cast<OrderSide>(f.side), OrderSide::kSell);
+  EXPECT_EQ(f.amount_raw, D("0.01").raw()) << "this trade, not the running total";
+  EXPECT_EQ(f.price_raw, D("64000.5").raw());
+  EXPECT_EQ(f.fee_raw, D("0.0032").raw()) << "this trade's fee, not the order's";
+  EXPECT_EQ(static_cast<Liquidity>(f.liquidity), Liquidity::kTaker);
+  EXPECT_EQ(f.exchange_ts_ns, 1786106096400LL * 1'000'000LL);
+}
+
+TEST(OkxParser, OrdersPushWithoutATradeEmitsNoFill) {
+  exchanges::okx::OkxParser p;
+  Collector c;
+  // What OKX sends for a new or cancelled order: the trade fields are empty.
+  run(p, R"({"arg":{"channel":"orders","instType":"SWAP"},
+      "data":[{"instId":"BTC-USDT-SWAP","ordId":"OKX-1","side":"buy",
+      "ordType":"post_only","sz":"0.1","px":"60000","accFillSz":"0","avgPx":"",
+      "state":"live","tradeId":"","fillSz":"0","fillPx":"","fillFee":"0",
+      "fillFeeCcy":"","execType":"","uTime":"1786106096456"}]})",
+      c);
+  ASSERT_EQ(c.orders.size(), 1u);
+  EXPECT_TRUE(c.fills.empty());
+}
+
 TEST(OkxParser, EmptyStringMeansAbsentNotZero) {
   // OKX sends "px":"" for an order with no price. Reading that as 0 would
   // create an order priced at zero.
@@ -613,9 +656,14 @@ TEST(OkxBuilder, PlaceOrderBody) {
   req.price = D("64000.5");
   req.label = "chase";
 
+  exchanges::okx::OkxBuilder builder;
+  builder.set_instrument_code(req.instrument, 2021032601102993LL);
   char buf[exchanges::okx::kMaxRequestBytes];
-  std::size_t n = exchanges::okx::OkxBuilder{}.place_order_body(buf, sizeof(buf), req);
+  std::size_t n = builder.place_order_body(buf, sizeof(buf), req);
   std::string body(buf, n);
+  // The instrument goes out as its integer code; instId is no longer read.
+  EXPECT_NE(body.find(R"("instIdCode":2021032601102993,)"), std::string::npos) << body;
+  EXPECT_EQ(body.find("instId\""), std::string::npos) << body;
   EXPECT_NE(body.find(R"("tdMode":"cross")"), std::string::npos) << body;
   EXPECT_NE(body.find(R"("ordType":"limit")"), std::string::npos) << body;
   EXPECT_NE(body.find(R"("sz":"2.5")"), std::string::npos) << body;
@@ -624,10 +672,35 @@ TEST(OkxBuilder, PlaceOrderBody) {
 
   // post_only replaces ordType rather than adding a flag.
   req.post_only = true;
-  n = exchanges::okx::OkxBuilder{}.place_order_body(buf, sizeof(buf), req);
+  n = builder.place_order_body(buf, sizeof(buf), req);
   body = std::string(buf, n);
   EXPECT_NE(body.find(R"("ordType":"post_only")"), std::string::npos) << body;
   EXPECT_EQ(body.find(R"("post_only":true)"), std::string::npos) << body;
+}
+
+// OKX's WebSocket order operations refuse a request without instIdCode
+// (50014), so one for an instrument whose code is not loaded is not built at
+// all -- a local rejection instead of a round trip to the same answer.
+TEST(OkxBuilder, AnInstrumentWithNoCodeCannotBeBuilt) {
+  axon::models::OrderRequest req;
+  req.instrument = "BTC-USDT-SWAP";
+  req.side = OrderSide::kBuy;
+  req.order_type = OrderType::kLimit;
+  req.amount = *core::Qty::from_string("1");
+  req.price = D("64000");
+
+  exchanges::okx::OkxBuilder builder;
+  builder.set_instrument_code("ETH-USDT-SWAP", 7);
+  char buf[exchanges::okx::kMaxRequestBytes];
+  std::int64_t id = 0;
+  EXPECT_EQ(builder.place_order_body(buf, sizeof(buf), req), 0u);
+  EXPECT_EQ(builder.ws_place_order(buf, sizeof(buf), req, id), 0u);
+  EXPECT_EQ(builder.ws_cancel_order(buf, sizeof(buf), "BTC-USDT-SWAP", "1", id), 0u);
+  EXPECT_EQ(builder.ws_amend_order(buf, sizeof(buf), "BTC-USDT-SWAP", "1", std::nullopt,
+                                   D("1"), id), 0u);
+
+  builder.set_instrument_code("BTC-USDT-SWAP", 9);
+  EXPECT_GT(builder.ws_place_order(buf, sizeof(buf), req, id), 0u);
 }
 
 TEST(OkxBuilder, SubscribeScopesByInstType) {

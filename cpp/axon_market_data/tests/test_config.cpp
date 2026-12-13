@@ -34,7 +34,9 @@ exchanges:
     EXPECT_TRUE(cfg.metrics.enabled);
     EXPECT_EQ(cfg.metrics.port, 9101);
     EXPECT_EQ(cfg.logging.level, "info");
-    EXPECT_EQ(cfg.logging.max_files, 30u);
+    EXPECT_EQ(cfg.logging.retention_days, 30u);
+    EXPECT_EQ(cfg.runtime.cpu_core, -1);
+    EXPECT_FALSE(cfg.runtime.lock_memory);
     ASSERT_EQ(cfg.exchanges.size(), 1u);
     const auto& ex = cfg.exchanges[0];
     EXPECT_EQ(ex.name, "binance");
@@ -52,7 +54,10 @@ zmq:
 logging:
   file: ""
   level: debug
-  max_files: 0
+  retention_days: 0
+runtime:
+  cpu_core: 2
+  lock_memory: true
 silent_topic_check_seconds: 0
 metrics:
   enabled: false
@@ -74,7 +79,9 @@ exchanges:
     EXPECT_EQ(cfg.pub_address, "ipc:///tmp/mds");
     EXPECT_EQ(cfg.logging.file, "");
     EXPECT_EQ(cfg.logging.level, "debug");
-    EXPECT_EQ(cfg.logging.max_files, 0u);
+    EXPECT_EQ(cfg.logging.retention_days, 0u);
+    EXPECT_EQ(cfg.runtime.cpu_core, 2);
+    EXPECT_TRUE(cfg.runtime.lock_memory);
     EXPECT_EQ(cfg.silent_topic_check_seconds, 0);
     EXPECT_FALSE(cfg.metrics.enabled);
     EXPECT_EQ(cfg.metrics.host, "127.0.0.1");
@@ -108,7 +115,7 @@ TEST_F(ConfigTest, ExchangeWithoutANameIsAnError) {
 
 TEST_F(ConfigTest, TheShippedExampleLoads) {
     auto cfg = load_config(std::string(MDS_SOURCE_DIR) + "/config.yml");
-    EXPECT_EQ(cfg.exchanges.size(), 5u);
+    EXPECT_EQ(cfg.exchanges.size(), 6u);
     EXPECT_EQ(cfg.metrics.port, 9101);
 }
 

@@ -137,6 +137,7 @@ add_library(axon_exchanges
   src/exchanges/binance/binance_builder.cpp
   src/exchanges/bybit/bybit_builder.cpp
   src/exchanges/okx/okx_builder.cpp
+  src/exchanges/bitget/bitget_builder.cpp
 )
 add_library(axon::exchanges ALIAS axon_exchanges)
 # axon_net is needed for HMAC-SHA256 and base64: Bybit and OKX sign their
@@ -147,9 +148,9 @@ target_link_libraries(axon_exchanges PUBLIC axon_transport axon_simdjson axon_ne
 # axon_app -- config, logging, metrics, order state, exchange sessions and the
 # ZMQ control plane. Everything above the protocol layers.
 #
-# This is where the third-party surface widens: yaml-cpp, spdlog,
-# prometheus-cpp and cppzmq all appear here and nowhere below. The layers
-# underneath stay buildable with nothing but a compiler and OpenSSL, which is
+# This is where the third-party surface widens: yaml-cpp, NanoLog (via
+# ../axon_log), prometheus-cpp and cppzmq all appear here and nowhere below.
+# The layers underneath stay buildable with nothing but a compiler and OpenSSL, which is
 # what keeps them testable in isolation.
 # ---------------------------------------------------------------------------
 # Homebrew installs these outside CMake's default search path on macOS, so
@@ -158,7 +159,7 @@ target_link_libraries(axon_exchanges PUBLIC axon_transport axon_simdjson axon_ne
 if(APPLE)
   find_program(AXON_BREW brew)
   if(AXON_BREW)
-    foreach(_pkg yaml-cpp spdlog prometheus-cpp cppzmq zeromq fmt libpqxx libpq)
+    foreach(_pkg yaml-cpp prometheus-cpp cppzmq zeromq fmt libpqxx libpq)
       execute_process(COMMAND "${AXON_BREW}" --prefix ${_pkg}
                       OUTPUT_VARIABLE _prefix
                       OUTPUT_STRIP_TRAILING_WHITESPACE
@@ -171,20 +172,22 @@ if(APPLE)
 endif()
 
 find_package(yaml-cpp REQUIRED)
-find_package(spdlog REQUIRED)
+find_package(fmt REQUIRED)
 find_package(prometheus-cpp CONFIG REQUIRED)
 find_package(cppzmq REQUIRED)
 find_package(libpqxx REQUIRED)
 
+# Logging layer shared with axon_market_data (NanoLog underneath).
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../axon_log ${CMAKE_BINARY_DIR}/axon_log)
+
 add_library(axon_app
   src/config.cpp
-  src/util/logging.cpp
   src/util/metrics.cpp
   src/ems/ems_service.cpp
   src/ems/exchange_ops.cpp
-  src/ems/rate_limiter.cpp
   src/exchanges/deribit/deribit_ems.cpp
   src/exchanges/okx/okx_ems.cpp
+  src/exchanges/bitget/bitget_ems.cpp
   src/exchanges/bybit/bybit_ems.cpp
   src/exchanges/binance/binance_ems.cpp
   src/repository/postgres.cpp
@@ -195,6 +198,7 @@ add_library(axon_app
   src/exchanges/bybit/bybit_oms.cpp
   src/exchanges/deribit/deribit_oms.cpp
   src/exchanges/okx/okx_oms.cpp
+  src/exchanges/bitget/bitget_oms.cpp
   src/oms/order_store.cpp
   src/oms/portfolio_store.cpp
   src/oms/reconciler.cpp
@@ -207,12 +211,12 @@ add_library(axon_app
 )
 add_library(axon::app ALIAS axon_app)
 target_link_libraries(axon_app
-  PUBLIC axon_exchanges axon_net spdlog::spdlog
+  PUBLIC axon_exchanges axon_net axon::log
   PRIVATE yaml-cpp::yaml-cpp prometheus-cpp::pull cppzmq libpqxx::pqxx
 )
 
 add_executable(axon_engine src/engine_main.cpp)
-target_link_libraries(axon_engine PRIVATE axon::app)
+target_link_libraries(axon_engine PRIVATE axon::app fmt::fmt)
 
 # A worked example of the client.
 add_executable(axon_strategy src/strategy_main.cpp)

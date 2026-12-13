@@ -6,7 +6,7 @@
 
 ```bash
 sudo apt-get install -y g++ cmake ninja-build pkg-config libssl-dev libyaml-cpp-dev \
-  libspdlog-dev libfmt-dev libzmq3-dev cppzmq-dev libpq-dev nlohmann-json3-dev \
+  libfmt-dev libzmq3-dev cppzmq-dev libpq-dev nlohmann-json3-dev \
   libgtest-dev libgmock-dev libboost-dev libsimdjson-dev libglaze-dev zlib1g-dev
 ```
 
@@ -53,6 +53,29 @@ ctest --test-dir build -j$(nproc)
 ```
 
 产物：`build/axon_market_data`、`build/mds_subscriber`、`build/mds_shm_subscriber`、`build/mds_transport_bench`（共享内存 vs ZMQ 的单跳延迟）、`build/tests/mds_tests`
+
+## 日志（NanoLog）
+
+两个服务的日志都通过 `cpp/axon_log` 写，底层是 [NanoLog](https://github.com/PlatformLab/NanoLog)。
+配置时 CMake 会从 GitHub 下载固定版本的源码（需要联网）；离线构建时，用
+`-DFETCHCONTENT_SOURCE_DIR_NANOLOG=<解压好的同一版本源码>` 指过去即可。
+
+- 日志调用是异步的：调用线程只把参数以二进制拷进线程本地缓冲（约 10ns），由后台线程压缩写盘。
+- 按本地日期分文件：配置 `logs/engine.log` 写到 `logs/engine_YYYY-MM-DD.log`，本地零点切到新文件。
+- 只保留最近 `retention_days` 天（含今天），更早的文件在启动时和每次零点切换时删除；`0` 表示全部保留。
+- **没有控制台输出**。启动阶段的致命错误（参数错误、配置读不出来）会另外打到 stderr。
+- 文件是二进制的，用构建出来的 decompressor 查看：
+
+```bash
+cpp/axon_order_execution/build/axon_log/nanolog_decompressor decompress test/logs/engine_2026-12-13.log
+cpp/axon_order_execution/build/axon_log/nanolog_decompressor decompress test/logs/mds_2026-12-13.log | grep WARNING
+```
+
+  每一行形如 `2026-12-13 16:21:09.999962365 file.cpp:11 NOTICE[0]: [engine] ...`。NanoLog 只有
+  DEBUG / NOTICE / WARNING / ERROR 四级：info 显示为 NOTICE，trace 显示为 `DEBUG ... TRACE [name]`，
+  critical 显示为 `ERROR ... CRITICAL [name]`。
+- 切换前留下的 spdlog 文本日志：如果当天的文件是文本格式，会先改名为 `<文件名>.txt` 再开新文件，
+  内容原样保留，也同样按天数清理。
 
 ## 4. 当前的编译参数，以及还能怎么往上开
 

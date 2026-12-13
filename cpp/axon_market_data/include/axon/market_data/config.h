@@ -43,6 +43,17 @@ struct ShmConfig {
     std::size_t capacity_mb = 64;
 };
 
+// Pinning and memory locking for the event-loop thread, the one that reads
+// every socket, maintains the books and publishes. Both off by default.
+struct RuntimeConfig {
+    // CPU the event loop runs on; -1 leaves it to the scheduler. Use a core
+    // nothing else is pinned to -- not the engine's, nor its hyperthread twin.
+    int  cpu_core    = -1;
+    // mlockall, so no page of ours is ever swapped or faulted back in. Needs
+    // `ulimit -l unlimited` (or root); otherwise it is skipped with a warning.
+    bool lock_memory = false;
+};
+
 struct AppConfig {
     std::string                pub_address = "tcp://*:5558";
     ShmConfig                  shm;
@@ -54,6 +65,7 @@ struct AppConfig {
     int                        silent_topic_check_seconds = 30;
     LogConfig                  logging;
     MetricsConfig              metrics;
+    RuntimeConfig              runtime;
     std::vector<ExchangeConfig> exchanges;
 };
 

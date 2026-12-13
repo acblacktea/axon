@@ -93,35 +93,35 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  axon::util::LoggingOptions logging;
-  logging.console = true;
-  axon::util::init_logging(logging);
-  auto log = axon::util::get_logger("strategy");
+  // This is a command-line tool: what it reports is its output, so it goes to
+  // stdout (errors to stderr) rather than to the log, which has no console.
 
   std::signal(SIGINT, on_signal);
   std::signal(SIGTERM, on_signal);
 
   axon::client::StrategyClient client;
   axon::client::StrategyEvents events;
-  events.on_order = [&log](const axon::models::Order& order) {
-    AXON_LOG_INFO(log, "order {} {} {} {} filled {}/{}", order.order_id,
-                    order.instrument, axon::models::to_string(order.side),
-                    axon::models::to_string(order.status),
-                    order.filled_amount.to_string(), order.amount.to_string());
+  events.on_order = [](const axon::models::Order& order) {
+    std::printf("order %s %s %.*s %.*s filled %s/%s\n", order.order_id.c_str(),
+                order.instrument.c_str(), AXON_SV(axon::models::to_string(order.side)),
+                AXON_SV(axon::models::to_string(order.status)),
+                order.filled_amount.to_string().c_str(), order.amount.to_string().c_str());
+    std::fflush(stdout);
   };
-  events.on_fill = [&log](const axon::models::Fill& fill) {
-    AXON_LOG_INFO(log, "fill {} {} {} @ {}", fill.trade_id, fill.instrument,
-                    fill.amount.to_string(), fill.price.to_string());
+  events.on_fill = [](const axon::models::Fill& fill) {
+    std::printf("fill %s %s %s @ %s\n", fill.trade_id.c_str(), fill.instrument.c_str(),
+                fill.amount.to_string().c_str(), fill.price.to_string().c_str());
+    std::fflush(stdout);
   };
 
   try {
     client.connect(config, std::move(events));
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log, "could not connect: {}", e.what());
+    std::fprintf(stderr, "could not connect: %s\n", e.what());
     return 1;
   }
-  AXON_LOG_INFO(log, "connected as '{}' (fast path: {})", config.strategy_id,
-                  client.fast_path_available() ? "yes" : "no");
+  std::printf("connected as '%s' (fast path: %s)\n", config.strategy_id.c_str(),
+              client.fast_path_available() ? "yes" : "no");
 
   int exit_code = 0;
   std::string error;
@@ -130,18 +130,17 @@ int main(int argc, char** argv) {
     std::string exchange;
     std::string instrument;
     if (!split_pair(ticker_arg, exchange, instrument)) {
-      AXON_LOG_ERROR(log, "--ticker wants exchange:instrument");
+      std::fprintf(stderr, "--ticker wants exchange:instrument\n");
       exit_code = 2;
     } else if (const auto ticker = client.get_ticker(exchange, instrument, error);
                ticker.has_value()) {
-      AXON_LOG_INFO(log, "{} bid {} / ask {} last {}", instrument,
-                      ticker->best_bid_price.to_string(),
-                      ticker->best_ask_price.to_string(),
-                      ticker->last_price.has_value()
-                          ? ticker->last_price->to_string()
-                          : std::string("-"));
+      std::printf("%s bid %s / ask %s last %s\n", instrument.c_str(),
+                  ticker->best_bid_price.to_string().c_str(),
+                  ticker->best_ask_price.to_string().c_str(),
+                  ticker->last_price.has_value() ? ticker->last_price->to_string().c_str()
+                                                 : "-");
     } else {
-      AXON_LOG_ERROR(log, "ticker failed: {}", error);
+      std::fprintf(stderr, "ticker failed: %s\n", error.c_str());
       exit_code = 1;
     }
   }
@@ -149,14 +148,14 @@ int main(int argc, char** argv) {
   if (list_orders) {
     const auto orders = client.get_active_orders(error);
     if (!error.empty()) {
-      AXON_LOG_ERROR(log, "get_active_orders failed: {}", error);
+      std::fprintf(stderr, "get_active_orders failed: %s\n", error.c_str());
       exit_code = 1;
     }
-    AXON_LOG_INFO(log, "{} active order(s)", orders.size());
+    std::printf("%zu active order(s)\n", orders.size());
     for (const auto& o : orders) {
-      AXON_LOG_INFO(log, "  {} {} {} {}", o.order_id, o.instrument,
-                      axon::models::to_string(o.side),
-                      axon::models::to_string(o.status));
+      std::printf("  %s %s %.*s %.*s\n", o.order_id.c_str(), o.instrument.c_str(),
+                  AXON_SV(axon::models::to_string(o.side)),
+                  AXON_SV(axon::models::to_string(o.status)));
     }
   }
 
@@ -165,20 +164,21 @@ int main(int argc, char** argv) {
     // the engine's dequeue and the EMS dispatch all work, and the exchange
     // rejects it without anything being traded. Safe to run against live keys.
     if (!client.fast_path_available()) {
-      AXON_LOG_ERROR(log, "--hot-ping needs --shm and an engine that created "
-                            "a ring for this strategy id");
+      std::fprintf(stderr, "--hot-ping needs --shm and an engine that created "
+                           "a ring for this strategy id\n");
       exit_code = 1;
     } else if (client.cancel_order_fast(hot_ping, "PING", "axon-hot-ping")) {
-      AXON_LOG_INFO(log, "hot ping pushed to the ring; the engine log should "
-                           "show a rejected cancel");
+      std::printf("hot ping pushed to the ring; the engine log should "
+                  "show a rejected cancel\n");
     } else {
-      AXON_LOG_ERROR(log, "hot ping could not be pushed: the ring is full");
+      std::fprintf(stderr, "hot ping could not be pushed: the ring is full\n");
       exit_code = 1;
     }
   }
 
   if (watch) {
-    AXON_LOG_INFO(log, "watching; ctrl-c to stop");
+    std::printf("watching; ctrl-c to stop\n");
+    std::fflush(stdout);
     while (!g_stop.load(std::memory_order_acquire)) {
       // Busy-poll only when the shared-memory path is live, because that is
       // the only case where sleeping would throw away the latency it buys.

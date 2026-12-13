@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -68,6 +69,25 @@ class OkxBuilder {
 
   // Sent as stpMode on every new order.
   void set_self_trade_prevention(models::SelfTradePrevention stp) noexcept { stp_ = stp; }
+
+  // --- instrument codes --------------------------------------------------
+  //
+  // Since 2026-03 OKX's WebSocket order operations (order, cancel-order,
+  // amend-order) identify the instrument by instIdCode, an integer from
+  // GET /api/v5/public/instruments, and IGNORE instId: a request without the
+  // code is refused with 50014 "Parameter instIdCode can not be empty". So
+  // the builder holds the instId -> instIdCode table, loaded at startup (see
+  // okx_ems.cpp), and a request for an instrument it does not know cannot be
+  // built -- every ws_* and *_body builder below returns 0 for one.
+  void set_instrument_code(std::string_view inst_id, std::int64_t code) {
+    inst_codes_.insert_or_assign(std::string(inst_id), code);
+  }
+  std::optional<std::int64_t> instrument_code(std::string_view inst_id) const noexcept {
+    const auto it = inst_codes_.find(inst_id);
+    if (it == inst_codes_.end()) return std::nullopt;
+    return it->second;
+  }
+  std::size_t instrument_count() const noexcept { return inst_codes_.size(); }
 
   // --- WebSocket ---------------------------------------------------------
 
@@ -135,17 +155,19 @@ class OkxBuilder {
   std::size_t place_order_body(char* out, std::size_t cap,
                                const models::OrderRequest& req) const noexcept;
 
-  static std::size_t cancel_order_body(char* out, std::size_t cap,
-                                       std::string_view inst_id,
-                                       std::string_view order_id) noexcept;
+  std::size_t cancel_order_body(char* out, std::size_t cap,
+                                std::string_view inst_id,
+                                std::string_view order_id) const noexcept;
 
-  static std::size_t amend_order_body(char* out, std::size_t cap,
-                                      std::string_view inst_id,
-                                      std::string_view order_id,
-                                      std::optional<core::Qty> amount,
-                                      std::optional<core::Price> price) noexcept;
+  std::size_t amend_order_body(char* out, std::size_t cap,
+                               std::string_view inst_id,
+                               std::string_view order_id,
+                               std::optional<core::Qty> amount,
+                               std::optional<core::Price> price) const noexcept;
 
  private:
+  // std::less<> so a lookup by string_view allocates nothing.
+  std::map<std::string, std::int64_t, std::less<>> inst_codes_;
   models::SelfTradePrevention stp_ = models::SelfTradePrevention::kExchangeDefault;
   std::int64_t next_id() noexcept { return next_id_++; }
   std::int64_t next_id_ = 1;

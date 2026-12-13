@@ -93,8 +93,8 @@ class BinanceSession final : public ExchangeSession {
       }
       listen_key_ = std::move(key);
       last_keepalive_ = monotonic_seconds();
-      AXON_LOG_INFO(log(), "[binance] listenKey obtained ({}...)",
-                      listen_key_.substr(0, 8));
+      AXON_LOG_INFO(log(), "[binance] listenKey obtained (%s...)",
+                      listen_key_.substr(0, 8).c_str());
     });
     return false;
   }
@@ -113,7 +113,7 @@ class BinanceSession final : public ExchangeSession {
     rest_->keepalive_listen_key(listen_key_, [](const std::string&,
                                                 const std::string& error) {
       if (!error.empty()) {
-        AXON_LOG_WARN(log(), "[binance] listenKey keepalive failed: {}", error);
+        AXON_LOG_WARN(log(), "[binance] listenKey keepalive failed: %s", error.c_str());
       }
     });
   }
@@ -233,7 +233,7 @@ class BinanceTradeSession final : public ExchangeSession {
     const std::string_view frame(reinterpret_cast<const char*>(data), len);
     auto root = doc_.parse(frame.data(), len, capacity);
     if (!root.has_value()) {
-      AXON_LOG_WARN(log(), "[{}] unparseable trade reply", exchange_.name);
+      AXON_LOG_WARN(log(), "[%s] unparseable trade reply", exchange_.name.c_str());
       return true;
     }
 

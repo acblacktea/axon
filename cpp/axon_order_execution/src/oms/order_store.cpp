@@ -45,12 +45,12 @@ void OrderStore::add_order(models::Order order) {
   try {
     repository_->save(order);
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log(), "failed to persist new order {}: {}", id, e.what());
+    AXON_LOG_ERROR(log(), "failed to persist new order %s: %s", id.c_str(), e.what());
     util::get_metrics().inc_db_write_failure("orders");
   }
 
-  AXON_LOG_INFO(log(), "added order {}: {} {} {}", id, order.instrument,
-                  models::to_string(order.side), order.amount.to_string());
+  AXON_LOG_INFO(log(), "added order %s: %s %.*s %s", id.c_str(), order.instrument.c_str(),
+                  AXON_SV(models::to_string(order.side)), order.amount.to_string().c_str());
   // Deliberately no notification here.
 }
 
@@ -112,9 +112,9 @@ void OrderStore::update_order(models::Order order) {
   // (1) Stale-update guard. A REST reconciliation response can arrive after a
   // newer WebSocket push; applying it would roll the order backwards.
   if (existing.has_value() && existing->updated_at > order.updated_at) {
-    AXON_LOG_WARN(log(), "dropping stale update for {}: existing={} incoming={}",
-                    id, existing->updated_at.to_iso8601(),
-                    order.updated_at.to_iso8601());
+    AXON_LOG_WARN(log(), "dropping stale update for %s: existing=%s incoming=%s",
+                    id.c_str(), existing->updated_at.to_iso8601().c_str(),
+                    order.updated_at.to_iso8601().c_str());
     return;
   }
 
@@ -137,7 +137,7 @@ void OrderStore::update_order(models::Order order) {
   try {
     repository_->update(order);
   } catch (const std::exception& e) {
-    AXON_LOG_ERROR(log(), "failed to persist order {}: {}", id, e.what());
+    AXON_LOG_ERROR(log(), "failed to persist order %s: %s", id.c_str(), e.what());
     util::get_metrics().inc_db_write_failure("orders");
   }
 
@@ -149,8 +149,8 @@ void OrderStore::update_order(models::Order order) {
     if (already_notified_terminal) {
       // (3) A stale read slipped past the state-changed check. Reporting the
       // same fill twice to a strategy is worse than reporting it late.
-      AXON_LOG_WARN(log(), "suppressing duplicate terminal notification for {}",
-                      id);
+      AXON_LOG_WARN(log(), "suppressing duplicate terminal notification for %s",
+                      id.c_str());
     }
     if (terminal) {
       cache_.erase(id);  // (4)
@@ -177,9 +177,9 @@ void OrderStore::update_order(models::Order order) {
     util::get_metrics().inc_order_rejected(order.exchange, "exchange");
   }
 
-  AXON_LOG_INFO(log(), "updated order {}: status={} filled={}/{}", id,
-                  models::to_string(order.status), order.filled_amount.to_string(),
-                  order.amount.to_string());
+  AXON_LOG_INFO(log(), "updated order %s: status=%.*s filled=%s/%s", id.c_str(),
+                  AXON_SV(models::to_string(order.status)),
+                  order.filled_amount.to_string().c_str(), order.amount.to_string().c_str());
 
   if (terminal) {
     cache_.erase(id);  // (4)
@@ -234,7 +234,7 @@ std::vector<models::Order> OrderStore::active_orders() const {
 }
 
 void OrderStore::reconcile(const std::vector<models::Order>& orders) {
-  AXON_LOG_INFO(log(), "reconciling {} orders from the exchange", orders.size());
+  AXON_LOG_INFO(log(), "reconciling %zu orders from the exchange", orders.size());
   for (const auto& order : orders) {
     if (const auto it = cache_.find(order.order_id); it != cache_.end()) {
       const auto& existing = it->second;
@@ -244,11 +244,11 @@ void OrderStore::reconcile(const std::vector<models::Order>& orders) {
         // something, and reconciliation quietly papering over it is how a
         // broken feed goes unnoticed for weeks.
         AXON_LOG_WARN(log(),
-                        "reconciliation fix for {}: status {} -> {}, filled {} -> {}",
-                        order.order_id, models::to_string(existing.status),
-                        models::to_string(order.status),
-                        existing.filled_amount.to_string(),
-                        order.filled_amount.to_string());
+                        "reconciliation fix for %s: status %.*s -> %.*s, filled %s -> %s",
+                        order.order_id.c_str(), AXON_SV(models::to_string(existing.status)),
+                        AXON_SV(models::to_string(order.status)),
+                        existing.filled_amount.to_string().c_str(),
+                        order.filled_amount.to_string().c_str());
       }
     }
     update_order(order);
@@ -267,7 +267,7 @@ void OrderStore::notify(const models::Order& order) {
       callback(order);
     } catch (const std::exception& e) {
       // One misbehaving subscriber must not stop the others from being told.
-      AXON_LOG_ERROR(log(), "order update callback threw: {}", e.what());
+      AXON_LOG_ERROR(log(), "order update callback threw: %s", e.what());
     }
   }
 }

@@ -46,8 +46,8 @@ void OmsService::start(const std::map<std::string, ExchangeRest*>& rests) {
   for (const auto& [exchange, exchange_config] : config_.exchanges) {
     const auto it = rests.find(exchange);
     if (it == rests.end() || it->second == nullptr) {
-      AXON_LOG_WARN(log(), "[{}] no reconciler: a dropped feed message will not be "
-                           "recovered on this exchange", exchange);
+      AXON_LOG_WARN(log(), "[%s] no reconciler: a dropped feed message will not be "
+                           "recovered on this exchange", exchange.c_str());
       continue;
     }
     ReconcilerCallbacks rc;
@@ -148,7 +148,8 @@ void OmsService::record_recovered_fill(const models::Fill& exchange_fill) {
   if (!fills_.add_fill(fill)) {
     return;
   }
-  AXON_LOG_WARN(log(), "recovered fill {} for order {}", fill.trade_id, fill.order_id);
+  AXON_LOG_WARN(log(), "recovered fill %s for order %s", fill.trade_id.c_str(),
+                fill.order_id.c_str());
   transport::FillMsg msg{};
   const bool encoded = transport::encode_fill(fill, ++hot_seq_, msg);
   publish_fill(encoded ? &msg : nullptr, fill, /*recovered=*/true);

@@ -35,7 +35,15 @@ AppConfig load_config(const std::string& path) {
     if (auto log = root["logging"]) {
         if (log["file"])      cfg.logging.file      = log["file"].as<std::string>();
         if (log["level"])     cfg.logging.level     = log["level"].as<std::string>();
-        if (log["max_files"]) cfg.logging.max_files = log["max_files"].as<unsigned>();
+        // max_files is the old name, kept so existing configs still load.
+        if (log["max_files"]) cfg.logging.retention_days = log["max_files"].as<unsigned>();
+        if (log["retention_days"])
+            cfg.logging.retention_days = log["retention_days"].as<unsigned>();
+    }
+
+    if (auto rt = root["runtime"]) {
+        if (rt["cpu_core"])    cfg.runtime.cpu_core    = rt["cpu_core"].as<int>();
+        if (rt["lock_memory"]) cfg.runtime.lock_memory = rt["lock_memory"].as<bool>();
     }
 
     if (root["silent_topic_check_seconds"])

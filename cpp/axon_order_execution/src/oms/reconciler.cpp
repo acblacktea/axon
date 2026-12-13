@@ -124,8 +124,8 @@ void Reconciler::run_order_pass() {
             order_pass_failed_ = true;
             ++stats_.failures;
             util::get_metrics().inc_reconciler_failure("order", exchange_.name);
-            AXON_LOG_WARN(log(), "[{}] order reconciliation failed: {}",
-                            exchange_.name, error);
+            AXON_LOG_WARN(log(), "[%s] order reconciliation failed: %s",
+                            exchange_.name.c_str(), error.c_str());
           } else {
             // What the exchange lists as open: apply it. OrderStore::reconcile
             // logs each correction; every one is a message the feed lost.
@@ -139,8 +139,8 @@ void Reconciler::run_order_pass() {
             for (const auto& o : orders) {
               open_order_ids_.insert(o.order_id);
             }
-            AXON_LOG_DEBUG(log(), "[{}] reconciled {} open orders for {}",
-                             exchange_.name, orders.size(), currency);
+            AXON_LOG_DEBUG(log(), "[%s] reconciled %zu open orders for %s",
+                             exchange_.name.c_str(), orders.size(), currency.c_str());
           }
 
           if (--order_replies_outstanding_ > 0) {
@@ -172,9 +172,9 @@ void Reconciler::resolve_missing_orders() {
   }
   if (missing.size() > kMaxOrderLookupsPerPass) {
     AXON_LOG_WARN(log(),
-                  "[{}] {} orders are open locally but not at the exchange; looking "
-                  "up {} this pass, the rest next pass",
-                  exchange_.name, missing.size(), kMaxOrderLookupsPerPass);
+                  "[%s] %zu orders are open locally but not at the exchange; looking "
+                  "up %zu this pass, the rest next pass",
+                  exchange_.name.c_str(), missing.size(), kMaxOrderLookupsPerPass);
     missing.resize(kMaxOrderLookupsPerPass);
   }
 
@@ -185,16 +185,16 @@ void Reconciler::resolve_missing_orders() {
       if (!error.empty() || !found.has_value()) {
         ++stats_.failures;
         util::get_metrics().inc_reconciler_failure("order", exchange_.name);
-        AXON_LOG_WARN(log(), "[{}] could not look up order {}: {}", exchange_.name, id,
-                      error.empty() ? std::string("no order in the reply") : error);
+        AXON_LOG_WARN(log(), "[%s] could not look up order %s: %s", exchange_.name.c_str(),
+                      id.c_str(), error.empty() ? "no order in the reply" : error.c_str());
       } else {
         if (found->is_terminal()) {
           // Loud on purpose, like every correction: the feed lost this.
           ++stats_.closed_orders_recovered;
           util::get_metrics().inc_reconciler_recovered("order", exchange_.name);
-          AXON_LOG_WARN(log(), "[{}] recovered closed order {}: {} (filled {})",
-                        exchange_.name, id, models::to_string(found->status),
-                        found->filled_amount.to_string());
+          AXON_LOG_WARN(log(), "[%s] recovered closed order %s: %.*s (filled %s)",
+                        exchange_.name.c_str(), id.c_str(), AXON_SV(models::to_string(found->status)),
+                        found->filled_amount.to_string().c_str());
         }
         // Still open is the race where the order reached the exchange after the
         // snapshot was taken; applying it is harmless either way.
@@ -234,8 +234,8 @@ void Reconciler::run_fill_pass() {
             fill_pass_failed_ = true;
             ++stats_.failures;
             util::get_metrics().inc_reconciler_failure("fill", exchange_.name);
-            AXON_LOG_WARN(log(), "[{}] fill reconciliation failed: {}",
-                            exchange_.name, error);
+            AXON_LOG_WARN(log(), "[%s] fill reconciliation failed: %s",
+                            exchange_.name.c_str(), error.c_str());
           } else {
             std::size_t recovered = 0;
             for (auto& fill : fills) {
@@ -256,8 +256,8 @@ void Reconciler::run_fill_pass() {
               stats_.fills_recovered += recovered;
               util::get_metrics().inc_reconciler_recovered("fill", exchange_.name);
               AXON_LOG_WARN(log(),
-                              "[{}] recovered {} fill(s) the feed did not deliver",
-                              exchange_.name, recovered);
+                              "[%s] recovered %zu fill(s) the feed did not deliver",
+                              exchange_.name.c_str(), recovered);
             }
           }
 
@@ -315,9 +315,9 @@ void Reconciler::run_position_pass() {
           // failed currency's positions as closed.
           if (position_pass_failed_) {
             AXON_LOG_WARN(log(),
-                            "[{}] position pass incomplete; keeping the previous "
+                            "[%s] position pass incomplete; keeping the previous "
                             "snapshot",
-                            exchange_.name);
+                            exchange_.name.c_str());
             return;
           }
           if (callbacks_.on_positions) {

@@ -20,6 +20,11 @@ exchanges:
     #   - {window_seconds: 10, limit: 300}
     #   - {window_seconds: 60, limit: 1200}
 
+logging:
+  file: logs/engine.log         # daily: logs/engine_YYYY-MM-DD.log, next to the MDS's
+  level: info                   # trace / debug / info / warn / error / critical
+  retention_days: 7             # days of files to keep; older ones are deleted. 0 keeps all
+
 reconciliation:                 # order state vs the exchange's open orders
   enabled: true
   interval_seconds: 30
@@ -54,7 +59,7 @@ metrics:
   port: 9100
 
 cpp:
-  engine_core: -1               # pin the loop to a core; -1 = do not pin
+  engine_core: 1                # CPU 1: its own physical core, MDS has CPU 0 (1+3 and 0+2 are twins)
   verify_tls: true
 
   # Shared-memory fast path for these strategy ids (C++ strategies on this

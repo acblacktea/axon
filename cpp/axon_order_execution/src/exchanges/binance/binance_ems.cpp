@@ -106,15 +106,12 @@ OrderResult interpret_reply(std::string_view payload, const models::OrderRequest
   return OrderResult{true, std::move(o), {}};
 }
 
-// USDT-M futures order limits per account: 300 orders per 10 seconds and 1200
-// per minute. The ORDERS counters on every ws-fapi reply override these.
-constexpr RateLimitRule kDefaultRateLimits[] = {{10.0, 300}, {60.0, 1200}};
-
 // Every ws-fapi reply, error or not, ends in the account's counters:
 //   "rateLimits":[{"rateLimitType":"ORDERS","interval":"SECOND","intervalNum":10,
 //                  "limit":300,"count":12}, ..]
-// REQUEST_WEIGHT is a different budget (REST and queries) and is skipped: its
-// minute window would otherwise be read as the order minute. Over the limit
+// ORDERS and REQUEST_WEIGHT are different budgets -- BinanceRateLimiter keeps
+// them apart by scope, or the weight minute would be read as the order
+// minute. Over the limit
 // is status 429 -- or 418, an IP ban -- with error.data.retryAfter, epoch ms.
 void read_rate_limits(std::string_view payload, ExchangeState& state, std::int64_t now_ms,
                       RateLimitFeedback& out) {
@@ -136,7 +133,11 @@ void read_rate_limits(std::string_view payload, ExchangeState& state, std::int64
   }
   if (auto limits = (*root)["rateLimits"].as_array(); limits.has_value()) {
     limits->for_each_object([&](exchanges::Object& l) {
-      if (l["rateLimitType"].as_string().value_or("") != "ORDERS") {
+      const auto type = l["rateLimitType"].as_string().value_or("");
+      const int scope = type == "ORDERS"           ? BinanceRateLimiter::kOrders
+                        : type == "REQUEST_WEIGHT" ? BinanceRateLimiter::kWeight
+                                                   : -1;
+      if (scope < 0) {
         return;
       }
       const auto interval = l["interval"].as_string().value_or("");
@@ -152,6 +153,7 @@ void read_rate_limits(std::string_view payload, ExchangeState& state, std::int64
       u.window_seconds = unit * num;
       u.limit = static_cast<int>(l["limit"].as_int().value_or(0));
       u.used = static_cast<int>(l["count"].as_int().value_or(0));
+      u.scope = scope;
       out.usage.push_back(u);
     });
   }
@@ -169,7 +171,7 @@ const ExchangeOps& ems_ops() {
       /*own_trade_connection=*/true,  // ws-fapi, no session login
       /*needs_symbol=*/true,
       build_place, build_cancel, build_modify, interpret_reply,
-      kDefaultRateLimits, read_rate_limits, configure,
+      &kRateLimitOps<&ExchangeState::binance_limits>, read_rate_limits, configure,
   };
   return kOps;
 }

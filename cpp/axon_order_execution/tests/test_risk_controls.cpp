@@ -176,6 +176,7 @@ TEST(SelfTradeParameter, EachExchangeSendsItsOwnSpelling) {
     axon::ems::ops_for(name)->configure(state, cfg);
   }
   auto req = limit(OrderSide::kBuy, "60000", "abc");
+  state.okx.set_instrument_code(req.instrument, 1);
 
   char buf[axon::ems::kMaxRequestBytes];
   std::int64_t id = 0;
@@ -197,6 +198,7 @@ TEST(SelfTradeParameter, EachExchangeSendsItsOwnSpelling) {
 TEST(SelfTradeParameter, ExchangeDefaultSendsNothing) {
   axon::ems::ExchangeState state;  // builders start at the exchange default
   auto req = limit(OrderSide::kBuy, "60000", "abc");
+  state.okx.set_instrument_code(req.instrument, 1);
   char buf[axon::ems::kMaxRequestBytes];
   std::int64_t id = 0;
   std::string out(buf, state.binance.ws_place_order(buf, sizeof buf, req, "k", "s", 1, id));

@@ -59,12 +59,12 @@ void StrategyClient::connect(const StrategyClientConfig& config,
           config_.shm_directory + "/axon." + config_.strategy_id + ".events"));
       impl_->commands = std::make_unique<core::ShmRing>(core::ShmRing::open(
           config_.shm_directory + "/axon." + config_.strategy_id + ".commands"));
-      AXON_LOG_INFO(log(), "fast path attached for '{}'", config_.strategy_id);
+      AXON_LOG_INFO(log(), "fast path attached for '%s'", config_.strategy_id.c_str());
     } catch (const std::exception& e) {
       // Falling back is correct but must be LOUD: a strategy silently running
       // 100x slower than it thinks is worse than one that fails to start.
       AXON_LOG_WARN(log(),
-                      "fast path unavailable ({}); falling back to ZMQ, which is "
+                      "fast path unavailable (%s); falling back to ZMQ, which is "
                       "roughly 100x slower per order",
                       e.what());
       impl_->events.reset();
@@ -297,9 +297,9 @@ std::optional<transport::Json> StrategyClient::request(
       }
       ++stats_.stale_replies;
       AXON_LOG_WARN(log(),
-                    "discarded a late reply to request {} while waiting for {}; "
+                    "discarded a late reply to request %s while waiting for %s; "
                     "an earlier request timed out",
-                    response->request_id, command.request_id);
+                    response->request_id.c_str(), command.request_id.c_str());
     }
     if (!response->success) {
       error = response->error.value_or("request failed");

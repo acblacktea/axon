@@ -99,8 +99,6 @@ OrderResult interpret_reply(std::string_view payload,
 // Deribit meters matching-engine requests with credits: a burst allowance
 // that refills at a steady rate, 5 requests a second on the default tier.
 // Holding to the refill rate never touches the burst allowance.
-constexpr RateLimitRule kDefaultRateLimits[] = {{1.0, 5}};
-
 // Deribit reports no usage, only the refusal: error code 10028,
 // "too_many_requests".
 void read_rate_limits(std::string_view payload, ExchangeState& state, std::int64_t,
@@ -124,7 +122,7 @@ const ExchangeOps& ems_ops() {
       /*own_trade_connection=*/false,  // orders ride the private stream
       /*needs_symbol=*/false,          // cancels and amends by id alone
       build_place, build_cancel, build_modify, interpret_reply,
-      kDefaultRateLimits, read_rate_limits,
+      &kRateLimitOps<&ExchangeState::deribit_limits>, read_rate_limits,
       // No per-order self-trade parameter on private/buy and private/sell:
       // the risk layer's own check is all there is.
       /*configure=*/nullptr,

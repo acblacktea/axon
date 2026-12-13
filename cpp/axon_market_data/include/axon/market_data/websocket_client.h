@@ -13,7 +13,7 @@
 #include <boost/asio/ssl.hpp>
 #include <boost/beast.hpp>
 #include <boost/beast/ssl.hpp>
-#include <spdlog/spdlog.h>
+#include "axon/log/log.h"
 
 namespace axon::market_data {
 
@@ -58,7 +58,7 @@ public:
                     Config cfg,
                     MessageCallback on_message,
                     StateCallback on_state_change = nullptr,
-                    std::shared_ptr<spdlog::logger> logger = nullptr);
+                    axon::log::Logger logger = {});
     ~WebSocketClient();
 
     WebSocketClient(const WebSocketClient&)            = delete;
@@ -110,7 +110,7 @@ private:
     Config                          cfg_;
     MessageCallback                 on_message_;
     StateCallback                   on_state_change_;
-    std::shared_ptr<spdlog::logger> logger_;
+    axon::log::Logger logger_;
 
     Stream                          ws_;
     std::deque<Outgoing>            write_queue_;

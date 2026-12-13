@@ -425,7 +425,7 @@ void RiskManager::on_wall_clock(std::int64_t wall_ms) {
     book.start_mark = ref == references_.end() ? std::nullopt
                                                : std::optional<double>(ref->second.price.to_double());
   }
-  AXON_LOG_INFO(log(), "new PnL session for UTC day {}", day);
+  AXON_LOG_INFO(log(), "new PnL session for UTC day %lld", static_cast<long long>(day));
 }
 
 RiskManager::Pnl RiskManager::pnl(double now_seconds) const {
@@ -474,7 +474,8 @@ void RiskManager::observe_exchange_link(const std::string& exchange, bool feed_l
   if (feed_live) {
     down_since_.erase(exchange);
     if (const auto it = halted_.find(exchange); it != halted_.end()) {
-      AXON_LOG_WARN(log(), "[{}] private feed is back; new orders allowed again", exchange);
+      AXON_LOG_WARN(log(), "[%s] private feed is back; new orders allowed again",
+                    exchange.c_str());
       halted_.erase(it);
     }
     return;
@@ -490,7 +491,7 @@ void RiskManager::observe_exchange_link(const std::string& exchange, bool feed_l
   std::snprintf(reason, sizeof reason,
                 "%s private feed down for %.0fs: fills cannot be seen, new orders halted",
                 exchange.c_str(), now_seconds - since);
-  AXON_LOG_ERROR(log(), "[{}] {}", exchange, reason);
+  AXON_LOG_ERROR(log(), "[%s] %s", exchange.c_str(), reason);
   halted_[exchange] = reason;
 }
 
@@ -500,8 +501,8 @@ void RiskManager::engage_kill_switch(KillSource source, std::string reason) {
   kill_engaged_ = true;
   kill_source_ = source;
   kill_reason_ = std::move(reason);
-  AXON_LOG_ERROR(log(), "KILL SWITCH ENGAGED ({}): {} -- no new orders will be sent",
-                 to_string(source), kill_reason_);
+  AXON_LOG_ERROR(log(), "KILL SWITCH ENGAGED (%s): %s -- no new orders will be sent",
+                 to_string(source), kill_reason_.c_str());
   if (on_kill_engaged_) {
     on_kill_engaged_(kill_reason_);
   }
@@ -512,8 +513,8 @@ void RiskManager::release_kill_switch(KillSource source) {
   // The file may only release what the file engaged.
   if (source == KillSource::kFile && kill_source_ != KillSource::kFile) return;
   kill_engaged_ = false;
-  AXON_LOG_WARN(log(), "kill switch released by {} (was {}: {})", to_string(source),
-                to_string(kill_source_), kill_reason_);
+  AXON_LOG_WARN(log(), "kill switch released by %s (was %s: %s)", to_string(source),
+                to_string(kill_source_), kill_reason_.c_str());
   kill_reason_.clear();
 }
 

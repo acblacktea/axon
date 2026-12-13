@@ -141,7 +141,7 @@ class DeribitSession final : public ExchangeSession {
         break;
       case exchanges::ExchangeMessageKind::kParseError:
         // A single malformed frame is not worth dropping a session over.
-        AXON_LOG_WARN(log(), "[deribit] parse error: {}",
+        AXON_LOG_WARN(log(), "[deribit] parse error: %s",
                         result.error != nullptr ? result.error : "?");
         break;
       default:
