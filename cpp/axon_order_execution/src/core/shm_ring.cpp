@@ -12,6 +12,13 @@
 
 namespace axon::core {
 namespace {
+// Fault every page in at map time, not one per 4 KB on the hot path. Linux only.
+#ifdef MAP_POPULATE
+constexpr int kPopulate = MAP_POPULATE;
+#else
+constexpr int kPopulate = 0;
+#endif
+
 
 std::size_t align_up(std::size_t v, std::size_t a) noexcept {
   return (v + a - 1) / a * a;
@@ -96,7 +103,7 @@ ShmRing ShmRing::create(const std::string& path, std::uint32_t max_payload,
     throw_errno("shm ring: ftruncate", path);
   }
 
-  void* map = ::mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  void* map = ::mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED | kPopulate, fd, 0);
   if (map == MAP_FAILED) {
     ::close(fd);
     throw_errno("shm ring: mmap", path);
@@ -144,7 +151,7 @@ ShmRing ShmRing::open(const std::string& path) {
   }
 
   const std::size_t total = static_cast<std::size_t>(st.st_size);
-  void* map = ::mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  void* map = ::mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED | kPopulate, fd, 0);
   if (map == MAP_FAILED) {
     ::close(fd);
     throw_errno("shm ring: mmap", path);

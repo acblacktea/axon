@@ -86,7 +86,9 @@ struct TuningResult {
 TuningResult pin_current_thread_to_core(int core_id) noexcept;
 
 // Lock all current and future pages into RAM, so the hot path can never take a
-// page fault. Requires RLIMIT_MEMLOCK headroom.
+// page fault. Refuses (and says why) unless RLIMIT_MEMLOCK is unlimited or we
+// are root: under a finite limit MCL_FUTURE turns allocations past it into
+// failures.
 TuningResult lock_all_memory() noexcept;
 
 // Number of cores usable by this process.

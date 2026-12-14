@@ -8,6 +8,8 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 namespace axon::core {
@@ -34,6 +36,15 @@ TuningResult pin_current_thread_to_core([[maybe_unused]] int core_id) noexcept {
 
 TuningResult lock_all_memory() noexcept {
 #if defined(__linux__)
+  // MCL_FUTURE under a finite RLIMIT_MEMLOCK makes every later allocation past
+  // the limit fail -- a crash at some random moment -- so lock only when the
+  // limit cannot bite: unlimited, or root.
+  rlimit lim{};
+  ::getrlimit(RLIMIT_MEMLOCK, &lim);
+  if (lim.rlim_cur != RLIM_INFINITY && ::geteuid() != 0) {
+    return {false, "skipped: RLIMIT_MEMLOCK is " + std::to_string(lim.rlim_cur / 1024) +
+                       " KB; run with `ulimit -l unlimited` (or LimitMEMLOCK=infinity)"};
+  }
   if (::mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
     return {false, std::string("mlockall: ") + std::strerror(errno)};
   }

@@ -714,17 +714,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // Startup tuning. Both are Linux-only and report why when they fail, rather
-  // than pretending to have worked.
-  if (config.runtime.lock_memory) {
-    const auto r = axon::core::lock_all_memory();
-    AXON_LOG_INFO(log, "mlockall: %s", r.detail.c_str());
-  }
-  if (config.runtime.engine_core >= 0) {
-    const auto r =
-        axon::core::pin_current_thread_to_core(config.runtime.engine_core);
-    AXON_LOG_INFO(log, "core pinning: %s", r.detail.c_str());
-  }
   const auto& clock = axon::core::clock_info();
   AXON_LOG_INFO(log, "clock: %s (%.2fns resolution)", clock.source,
                   clock.resolution_ns);
@@ -734,9 +723,30 @@ int main(int argc, char** argv) {
   std::signal(SIGUSR1, on_kill_signal);
   std::signal(SIGUSR2, on_release_signal);
 
+  const bool lock_memory = config.runtime.lock_memory;
+  const int engine_core = config.runtime.engine_core;
   Engine engine(std::move(config));
   try {
     engine.start();
+    // Tuning goes after start(), once ZMQ's I/O thread, the metrics server and
+    // the database writer exist: a thread inherits its creator's pinning, and
+    // those must not share the loop's core. Both report why when they fail.
+    if (lock_memory) {
+      const auto r = axon::core::lock_all_memory();
+      if (r.ok) {
+        AXON_LOG_INFO(log, "mlockall: %s", r.detail.c_str());
+      } else {
+        AXON_LOG_WARN(log, "mlockall: %s", r.detail.c_str());
+      }
+    }
+    if (engine_core >= 0) {
+      const auto r = axon::core::pin_current_thread_to_core(engine_core);
+      if (r.ok) {
+        AXON_LOG_INFO(log, "event loop pinned to CPU %d", engine_core);
+      } else {
+        AXON_LOG_WARN(log, "core pinning: %s", r.detail.c_str());
+      }
+    }
     engine.run();
   } catch (const std::exception& e) {
     std::fprintf(stderr, "axon_engine: fatal: %s\n", e.what());
