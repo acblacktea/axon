@@ -1,4 +1,5 @@
 #include "axon/market_data/bybit_adapter.h"
+#include "axon/market_data/parse.h"
 
 #include "axon/market_data/metrics.h"
 
@@ -69,7 +70,10 @@ BybitAdapter::BybitAdapter(net::io_context& ioc,
 
     ws_client_ = std::make_shared<WebSocketClient>(
         ioc_, std::move(ws_cfg),
-        [this](std::string_view msg) { on_ws_message(msg); },
+        [this](simdjson::padded_string_view msg, std::int64_t recv_ns) {
+            frame_recv_ns_ = recv_ns;
+            on_ws_message(msg);
+        },
         [this](bool connected)       { on_ws_state_change(connected); },
         logger_);
 }
@@ -110,7 +114,7 @@ void BybitAdapter::stop() {
 // WebSocket callbacks
 // ---------------------------------------------------------------------------
 
-void BybitAdapter::on_ws_message(std::string_view raw) {
+void BybitAdapter::on_ws_message(simdjson::padded_string_view raw) {
     handle_message(raw);
 }
 
@@ -155,10 +159,10 @@ net::awaitable<void> BybitAdapter::subscribe_topics() {
 // Message dispatch
 // ---------------------------------------------------------------------------
 
-void BybitAdapter::handle_message(std::string_view raw) {
+void BybitAdapter::handle_message(simdjson::padded_string_view raw) {
     handle_frame([&] {
-        simdjson::padded_string padded(raw);
-        auto doc = json_parser_.iterate(padded).value();
+        // In place: the WS client leaves the padding behind the frame.
+        auto doc = json_parser_.iterate(raw).value();
 
         auto topic_field = doc["topic"];
         if (!has_field(topic_field)) {
@@ -215,17 +219,17 @@ void BybitAdapter::handle_orderbook(simdjson::ondemand::document& doc,
     for (auto level : obj["b"].get_array().value()) {
         auto arr = level.get_array().value();
         auto it  = arr.begin();
-        double price = std::stod(std::string((*it).get_string().value()));
+        double price = parse_double((*it).get_string().value());
         ++it;
-        double qty   = std::stod(std::string((*it).get_string().value()));
+        double qty   = parse_double((*it).get_string().value());
         bid_updates.emplace_back(price, qty);
     }
     for (auto level : obj["a"].get_array().value()) {
         auto arr = level.get_array().value();
         auto it  = arr.begin();
-        double price = std::stod(std::string((*it).get_string().value()));
+        double price = parse_double((*it).get_string().value());
         ++it;
-        double qty   = std::stod(std::string((*it).get_string().value()));
+        double qty   = parse_double((*it).get_string().value());
         ask_updates.emplace_back(price, qty);
     }
 
@@ -284,6 +288,7 @@ void BybitAdapter::handle_orderbook(simdjson::ondemand::document& doc,
         ob.local_timestamp = now_ms();
     }
 
+    books_[symbol].trim(book_window(depth_levels_));
     emit(DataType::Depth, symbol, is_snapshot ? "snapshot" : "update",
          books_[symbol].snapshot(depth_levels_));
 }
@@ -306,12 +311,12 @@ void BybitAdapter::handle_kline(simdjson::ondemand::document& doc,
         kline.interval   = "1m";
         kline.open_time  = obj["start"].get_int64().value();
         kline.close_time = obj["end"].get_int64().value();
-        kline.open       = std::stod(std::string(obj["open"].get_string().value()));
-        kline.high       = std::stod(std::string(obj["high"].get_string().value()));
-        kline.low        = std::stod(std::string(obj["low"].get_string().value()));
-        kline.close      = std::stod(std::string(obj["close"].get_string().value()));
-        kline.volume     = std::stod(std::string(obj["volume"].get_string().value()));
-        kline.quote_volume = std::stod(std::string(obj["turnover"].get_string().value()));
+        kline.open       = parse_double(obj["open"].get_string().value());
+        kline.high       = parse_double(obj["high"].get_string().value());
+        kline.low        = parse_double(obj["low"].get_string().value());
+        kline.close      = parse_double(obj["close"].get_string().value());
+        kline.volume     = parse_double(obj["volume"].get_string().value());
+        kline.quote_volume = parse_double(obj["turnover"].get_string().value());
         kline.num_trades   = 0; // not provided by Bybit
         kline.is_closed    = obj["confirm"].get_bool().value();
         kline.timestamp    = obj["timestamp"].get_int64().value();

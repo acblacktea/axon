@@ -154,6 +154,8 @@ protected:
         ev.exchange   = exchange_name_;
         ev.data       = std::move(data);
         ev.timestamp  = now_ms();
+        // 0 only outside the read loop (tests feeding frames directly).
+        ev.recv_ns    = frame_recv_ns_ != 0 ? frame_recv_ns_ : steady_ns();
 
         TopicSlot& topic = topic_metrics_for(dt, exchange_sym);
         ++topic.events;
@@ -179,6 +181,8 @@ protected:
 
     std::string                     exchange_name_;
     EventCallback                   on_event_;
+    // recv_ns of the frame being handled; set before each handler runs.
+    int64_t                         frame_recv_ns_ = 0;
     axon::log::Logger logger_;
 
     // exchange symbol -> unified symbol

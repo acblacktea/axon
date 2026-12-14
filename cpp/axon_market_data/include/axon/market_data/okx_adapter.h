@@ -50,7 +50,7 @@ private:
     };
 
     // ----- WebSocket callbacks -----
-    void on_ws_message(std::string_view raw);
+    void on_ws_message(simdjson::padded_string_view raw);
     void on_public_state_change(bool connected);
     void on_business_state_change(bool connected);
 
@@ -62,7 +62,7 @@ private:
     net::awaitable<void> resubscribe_book(std::string inst_id);
 
     // ----- message handling -----
-    void handle_message(std::string_view raw);
+    void handle_message(simdjson::padded_string_view raw);
     // `books5` is a snapshot-only channel: no action / prevSeqId / checksum.
     void handle_books(simdjson::ondemand::document& doc,
                       const std::string& inst_id, bool snapshot_only);

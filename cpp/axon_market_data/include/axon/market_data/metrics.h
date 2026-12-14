@@ -40,6 +40,7 @@ enum class ResyncReason {
     StreamRestart,     // the venue restarted its own sequence
     Disconnect,        // the socket dropped, so the local book is gone
     SnapshotFailed,    // the REST snapshot call itself failed
+    DepthExhausted,    // a sweep ate through every level we knew past the published depth
 };
 
 std::string_view to_string(ResyncReason reason);

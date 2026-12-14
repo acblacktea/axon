@@ -375,7 +375,9 @@ TEST(ShmPublisher, ADepthEventBecomesADepthRecord) {
     ShmPublisher pub(cfg);
     shm::Reader r(seg.name);
 
-    ASSERT_TRUE(pub.publish(depth_event("BTC_USDT_PERP")));
+    MarketDataEvent ev = depth_event("BTC_USDT_PERP");
+    ev.recv_ns = 123'456'789;
+    ASSERT_TRUE(pub.publish(ev));
     int n = 0;
     r.poll([&](const shm::RecordView& v) {
         ++n;
@@ -389,6 +391,7 @@ TEST(ShmPublisher, ADepthEventBecomesADepthRecord) {
         EXPECT_DOUBLE_EQ(v.bids()[1].quantity, 2.0);
         EXPECT_DOUBLE_EQ(v.asks()[0].price, 101.0);
         EXPECT_GT(v.event().publish_ns, 0);
+        EXPECT_EQ(v.event().recv_ns, 123'456'789);  // carried through untouched
     });
     EXPECT_EQ(n, 1);
 }

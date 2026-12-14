@@ -42,13 +42,13 @@ private:
     };
 
     // ----- WebSocket callbacks -----
-    void on_ws_message(std::string_view raw);
+    void on_ws_message(simdjson::padded_string_view raw);
     void on_ws_state_change(bool connected);
 
     net::awaitable<void> subscribe_all();
 
     // ----- message handling -----
-    void handle_message(std::string_view raw);
+    void handle_message(simdjson::padded_string_view raw);
     void handle_l2_book(simdjson::ondemand::value data);
     void handle_bbo(simdjson::ondemand::value data);
     void handle_candle(simdjson::ondemand::value data);

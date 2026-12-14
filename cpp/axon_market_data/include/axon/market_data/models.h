@@ -12,6 +12,14 @@
 
 namespace axon::market_data {
 
+// steady_clock (CLOCK_MONOTONIC) in ns: system-wide, so stamps taken in
+// different processes on one host subtract. The same clock as shm::steady_ns.
+inline int64_t steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 inline int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
@@ -94,6 +102,16 @@ struct Orderbook {
         else                 asks[price] = BookLevel{quantity, std::move(raw)};
     }
 
+    // Drop everything past the first `keep` levels on each side. Deep levels
+    // are not trustworthy anyway (the initial snapshot only covered a window,
+    // so a level out there that never changed is simply missing), and a full-
+    // depth diff stream would otherwise grow the maps for as long as the
+    // process runs, making every lookup slower.
+    void trim(size_t keep) {
+        while (bids.size() > keep) bids.erase(std::prev(bids.end()));
+        while (asks.size() > keep) asks.erase(std::prev(asks.end()));
+    }
+
     void clear() {
         bids.clear();
         asks.clear();
@@ -165,6 +183,13 @@ struct OrderbookSnapshot {
     int64_t               local_timestamp = 0;
 };
 
+// How many levels per side a local book keeps: twice what is published, so a
+// level eaten at the top is replaced from known data, and never fewer than 50
+// (OKX checksums the top 25; Binance's smallest snapshot holds 50).
+inline size_t book_window(size_t published) {
+    return published * 2 > 50 ? published * 2 : 50;
+}
+
 inline OrderbookSnapshot Orderbook::snapshot(size_t depth) const {
     OrderbookSnapshot snap;
     snap.symbol          = symbol;
@@ -227,6 +252,10 @@ struct MarketDataEvent {
     std::string exchange;
     EventData   data;
     int64_t     timestamp = 0;
+    // steady_ns() when the frame that produced this event reached user space
+    // (the WebSocket read returned it), or the REST snapshot response did.
+    // A reader on this host gets the system's own latency as now - recv_ns.
+    int64_t     recv_ns   = 0;
 };
 
 // The venue's own stamp on a payload, whatever shape it came in, or 0 when

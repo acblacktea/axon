@@ -104,20 +104,25 @@ int main(int argc, char* argv[]) {
                     reader.capacity() >> 20, filter.empty() ? "(all)" : filter.c_str());
 
         std::uint64_t matched = 0;
-        std::vector<double> latencies_us;
+        std::vector<double> latencies_us;  // publish -> here: the shm hop
+        std::vector<double> system_us;     // recv -> here: MDS + the hop
         auto window_start = std::chrono::steady_clock::now();
         std::uint64_t window_records = 0;
         bool warned_dead = false;
 
         while (!g_stop) {
             const std::size_t n = reader.poll([&](const shm::RecordView& v) {
+                const std::int64_t now_ns = shm::steady_ns();
                 const double latency_us =
-                    static_cast<double>(shm::steady_ns() - v.event().publish_ns) / 1e3;
+                    static_cast<double>(now_ns - v.event().publish_ns) / 1e3;
+                // Frame reached the MDS's user space -> this reader has it.
+                const double sys_us = static_cast<double>(now_ns - v.event().recv_ns) / 1e3;
                 if (!filter.empty() && topic_of(v).rfind(filter, 0) != 0) return;
                 ++matched;
                 ++window_records;
                 if (stats_only) {
                     latencies_us.push_back(latency_us);
+                    system_us.push_back(sys_us);
                 } else {
                     print(v, matched, latency_us);
                 }
@@ -127,9 +132,12 @@ int main(int argc, char* argv[]) {
             if (stats_only && now - window_start >= std::chrono::seconds(5)) {
                 const double secs = std::chrono::duration<double>(now - window_start).count();
                 const auto& s = reader.stats();
-                std::printf("%.0f rec/s  latency us p50=%.2f p99=%.2f p99.9=%.2f max=%.2f  "
+                std::printf("%.0f rec/s  system(recv->here) us p50=%.2f p99=%.2f p99.9=%.2f | "
+                            "shm hop us p50=%.2f p99=%.2f p99.9=%.2f max=%.2f  "
                             "lost=%llu lapped=%llu restarts=%llu\n",
                             static_cast<double>(window_records) / secs,
+                            percentile(system_us, 0.50), percentile(system_us, 0.99),
+                            percentile(system_us, 0.999),
                             percentile(latencies_us, 0.50), percentile(latencies_us, 0.99),
                             percentile(latencies_us, 0.999),
                             latencies_us.empty()
@@ -139,6 +147,7 @@ int main(int argc, char* argv[]) {
                             static_cast<unsigned long long>(s.lapped),
                             static_cast<unsigned long long>(s.restarts));
                 latencies_us.clear();
+                system_us.clear();
                 window_records = 0;
                 window_start = now;
             }

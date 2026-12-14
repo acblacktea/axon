@@ -34,7 +34,17 @@ namespace axon::market_data {
 // internals; everything else goes through the public interface.
 struct AdapterTestAccess {
     template <class Adapter>
-    static void feed(Adapter& a, std::string_view raw) { a.handle_message(raw); }
+    static void feed(Adapter& a, std::string_view raw) {
+        const simdjson::padded_string padded(raw);  // what the WS client provides
+        a.handle_message(padded);
+    }
+
+    // As the read loop delivers a frame: with the time it reached user space.
+    template <class Adapter>
+    static void feed_at(Adapter& a, std::string_view raw, int64_t recv_ns) {
+        a.frame_recv_ns_ = recv_ns;
+        feed(a, raw);
+    }
 
     // Binance, Bybit and Hyperliquid have one connection; OKX has two.
     template <class Adapter>

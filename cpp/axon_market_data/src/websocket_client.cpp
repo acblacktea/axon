@@ -261,11 +261,20 @@ net::awaitable<void> WebSocketClient::read_loop(Stream ws, std::uint64_t gen) {
     while (live(gen) && connected_ && ws_ == ws) {
         buf.clear();
         co_await ws->async_read(buf, net::use_awaitable);
+        // First thing after the read: the frame is now in user space, decrypted
+        // and whole. Everything after this point is ours.
+        const std::int64_t recv_ns = steady_ns();
         if (!live(gen)) co_return;
         last_rx_ = Clock::now();
 
+        // Reserve simdjson's padding right behind the frame, so the adapters
+        // parse in place. flat_buffer is contiguous; prepare() may move the
+        // data to make room, so the pointer is read after it. The capacity is
+        // kept across frames, so this allocates only when a frame is the
+        // largest yet.
+        const auto size = beast::buffer_bytes(buf.data());
+        buf.prepare(simdjson::SIMDJSON_PADDING);
         auto data = static_cast<const char*>(buf.data().data());
-        auto size = beast::buffer_bytes(buf.data());
 
         // Everything downstream of the socket -- parse, book update, serialize
         // and ZMQ send -- happens inside this call, on this thread. Timing it
@@ -275,7 +284,9 @@ net::awaitable<void> WebSocketClient::read_loop(Stream ws, std::uint64_t gen) {
         // the backstop. One frame must never cost the connection.
         const double t0 = steady_seconds();
         try {
-            on_message_(std::string_view(data, size));
+            on_message_(simdjson::padded_string_view(data, size,
+                                                     size + simdjson::SIMDJSON_PADDING),
+                        recv_ns);
         } catch (const std::exception& e) {
             AXON_LOG_ERROR(logger_, "[%s] message handler threw, frame dropped: %s",
                            cfg_.tag.c_str(), e.what());

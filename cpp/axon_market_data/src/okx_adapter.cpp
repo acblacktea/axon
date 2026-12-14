@@ -1,4 +1,5 @@
 #include "axon/market_data/okx_adapter.h"
+#include "axon/market_data/parse.h"
 
 #include <algorithm>
 #include <array>
@@ -85,7 +86,10 @@ std::shared_ptr<WebSocketClient> OkxAdapter::make_client(
 
     return std::make_shared<WebSocketClient>(
         ioc_, std::move(ws_cfg),
-        [this](std::string_view msg) { on_ws_message(msg); },
+        [this](simdjson::padded_string_view msg, std::int64_t recv_ns) {
+            frame_recv_ns_ = recv_ns;
+            on_ws_message(msg);
+        },
         std::move(on_state),
         logger_);
 }
@@ -138,7 +142,7 @@ void OkxAdapter::stop() {
 // WebSocket callbacks
 // ---------------------------------------------------------------------------
 
-void OkxAdapter::on_ws_message(std::string_view raw) {
+void OkxAdapter::on_ws_message(simdjson::padded_string_view raw) {
     handle_message(raw);
 }
 
@@ -199,12 +203,12 @@ net::awaitable<void> OkxAdapter::resubscribe_book(std::string inst_id) {
 // Message dispatch
 // ---------------------------------------------------------------------------
 
-void OkxAdapter::handle_message(std::string_view raw) {
+void OkxAdapter::handle_message(simdjson::padded_string_view raw) {
     if (raw == "pong") return;
 
     handle_frame([&] {
-        simdjson::padded_string padded(raw);
-        auto doc = json_parser_.iterate(padded).value();
+        // In place: the WS client leaves the padding behind the frame.
+        auto doc = json_parser_.iterate(raw).value();
 
         // Control frames: {"event":"subscribe"|"unsubscribe"|"error", ...}
         auto event_field = doc["event"];
@@ -247,8 +251,8 @@ void OkxAdapter::apply_levels(Orderbook& book, simdjson::ondemand::array levels,
         ++it;
         std::string qty_str((*it).get_string().value());
 
-        double price = std::stod(price_str);
-        double qty   = std::stod(qty_str);
+        double price = parse_double(price_str);
+        double qty   = parse_double(qty_str);
 
         // The checksum consumes "<price>:<qty>" pairs, so store that exact text.
         std::string raw;
@@ -297,7 +301,7 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
         apply_levels(book, obj["asks"].get_array().value(), false);
         apply_levels(book, obj["bids"].get_array().value(), true);
 
-        timestamp = std::stoll(std::string(obj["ts"].get_string().value()));
+        timestamp = parse_int64(obj["ts"].get_string().value());
 
         auto checksum_field = snapshot_only ? simdjson::simdjson_result<simdjson::ondemand::value>{simdjson::NO_SUCH_FIELD}
                                             : obj["checksum"];
@@ -332,6 +336,7 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
             }
 
             books_[inst_id] = std::move(fresh);
+            books_[inst_id].trim(book_window(depth_levels_));
             emit(DataType::Depth, inst_id, "snapshot",
                  books_[inst_id].snapshot(depth_levels_));
             continue;
@@ -363,6 +368,7 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
             return;
         }
 
+        book.trim(book_window(depth_levels_));
         emit(DataType::Depth, inst_id, "update", book.snapshot(depth_levels_));
     }
 }
@@ -417,21 +423,21 @@ void OkxAdapter::handle_bbo(simdjson::ondemand::document& doc,
         for (auto ask : obj["asks"].get_array().value()) {
             auto arr = ask.get_array().value();
             auto it  = arr.begin();
-            tick.best_ask_price = std::stod(std::string((*it).get_string().value()));
+            tick.best_ask_price = parse_double((*it).get_string().value());
             ++it;
-            tick.best_ask_qty   = std::stod(std::string((*it).get_string().value()));
+            tick.best_ask_qty   = parse_double((*it).get_string().value());
             break;
         }
         for (auto bid : obj["bids"].get_array().value()) {
             auto arr = bid.get_array().value();
             auto it  = arr.begin();
-            tick.best_bid_price = std::stod(std::string((*it).get_string().value()));
+            tick.best_bid_price = parse_double((*it).get_string().value());
             ++it;
-            tick.best_bid_qty   = std::stod(std::string((*it).get_string().value()));
+            tick.best_bid_qty   = parse_double((*it).get_string().value());
             break;
         }
 
-        tick.timestamp       = std::stoll(std::string(obj["ts"].get_string().value()));
+        tick.timestamp       = parse_int64(obj["ts"].get_string().value());
         tick.local_timestamp = now_ms();
 
         emit(DataType::Ticker, inst_id, "update", std::move(tick));
@@ -461,14 +467,14 @@ void OkxAdapter::handle_candle(simdjson::ondemand::document& doc,
         kline.symbol          = to_unified_symbol(inst_id);
         kline.exchange        = exchange_name_;
         kline.interval        = "1m";
-        kline.open_time       = std::stoll(f[0]);
+        kline.open_time       = parse_int64(f[0]);
         kline.close_time      = kline.open_time + 60'000 - 1;
-        kline.open            = std::stod(f[1]);
-        kline.high            = std::stod(f[2]);
-        kline.low             = std::stod(f[3]);
-        kline.close           = std::stod(f[4]);
-        kline.volume          = std::stod(f[5]);
-        kline.quote_volume    = std::stod(f[7]);
+        kline.open            = parse_double(f[1]);
+        kline.high            = parse_double(f[2]);
+        kline.low             = parse_double(f[3]);
+        kline.close           = parse_double(f[4]);
+        kline.volume          = parse_double(f[5]);
+        kline.quote_volume    = parse_double(f[7]);
         kline.num_trades      = 0; // not provided by OKX
         kline.is_closed       = (f[8] == "1");
         kline.timestamp       = now_ms();

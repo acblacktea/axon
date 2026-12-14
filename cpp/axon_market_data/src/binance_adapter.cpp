@@ -1,4 +1,5 @@
 #include "axon/market_data/binance_adapter.h"
+#include "axon/market_data/parse.h"
 
 #include <algorithm>
 
@@ -98,7 +99,10 @@ BinanceAdapter::BinanceAdapter(net::io_context& ioc,
 
     ws_client_ = std::make_shared<WebSocketClient>(
         ioc_, std::move(ws_cfg),
-        [this](std::string_view msg) { on_ws_message(msg); },
+        [this](simdjson::padded_string_view msg, std::int64_t recv_ns) {
+            frame_recv_ns_ = recv_ns;
+            on_ws_message(msg);
+        },
         [this](bool connected)       { on_ws_state_change(connected); },
         logger_);
 }
@@ -155,7 +159,7 @@ void BinanceAdapter::stop() {
 // WebSocket callbacks
 // ---------------------------------------------------------------------------
 
-void BinanceAdapter::on_ws_message(std::string_view raw) {
+void BinanceAdapter::on_ws_message(simdjson::padded_string_view raw) {
     handle_message(raw);
 }
 
@@ -207,10 +211,10 @@ net::awaitable<void> BinanceAdapter::subscribe_streams() {
 // Message dispatch
 // ---------------------------------------------------------------------------
 
-void BinanceAdapter::handle_message(std::string_view raw) {
+void BinanceAdapter::handle_message(simdjson::padded_string_view raw) {
     handle_frame([&] {
-        simdjson::padded_string padded(raw);
-        auto doc = json_parser_.iterate(padded).value();
+        // In place: the WS client leaves the padding behind the frame.
+        auto doc = json_parser_.iterate(raw).value();
 
         // Skip subscription confirmations
         if (has_field(doc["result"])) return;
@@ -310,17 +314,17 @@ void BinanceAdapter::handle_depth_update(simdjson::ondemand::document& doc,
     for (auto arr : doc["b"].get_array()) {
         auto a  = arr.get_array().value();
         auto it = a.begin();
-        double price = std::stod(std::string((*it).get_string().value()));
+        double price = parse_double((*it).get_string().value());
         ++it;
-        double qty   = std::stod(std::string((*it).get_string().value()));
+        double qty   = parse_double((*it).get_string().value());
         ob.apply_bid(price, qty);
     }
     for (auto arr : doc["a"].get_array()) {
         auto a  = arr.get_array().value();
         auto it = a.begin();
-        double price = std::stod(std::string((*it).get_string().value()));
+        double price = parse_double((*it).get_string().value());
         ++it;
-        double qty   = std::stod(std::string((*it).get_string().value()));
+        double qty   = parse_double((*it).get_string().value());
         ob.apply_ask(price, qty);
     }
 
@@ -330,7 +334,18 @@ void BinanceAdapter::handle_depth_update(simdjson::ondemand::document& doc,
 
     last_update_ids_[symbol] = final_update_id;
 
+    ob.trim(book_window(depth_levels_));
     emit(DataType::Depth, symbol, "update", ob.snapshot(depth_levels_));
+
+    // Publish first: the top of the book is still right, only its tail is
+    // missing. The re-seed then pauses this symbol for one REST round trip.
+    if (needs_refill(symbol, ob)) {
+        AXON_LOG_WARN(logger_, "[%s] %s book fell to %zu/%zu levels (wanted %zu); re-seeding from REST",
+                      exchange_name_.c_str(), symbol.c_str(), ob.bids.size(), ob.asks.size(),
+                      depth_levels_);
+        get_metrics().inc_resync(exchange_name_, ResyncReason::DepthExhausted);
+        schedule_sync(symbol);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -344,10 +359,10 @@ void BinanceAdapter::handle_book_ticker(simdjson::ondemand::document& doc) {
     TickerData tick;
     tick.symbol          = to_unified_symbol(symbol);
     tick.exchange        = exchange_name_;
-    tick.best_bid_price  = std::stod(std::string(doc["b"].get_string().value()));
-    tick.best_bid_qty    = std::stod(std::string(doc["B"].get_string().value()));
-    tick.best_ask_price  = std::stod(std::string(doc["a"].get_string().value()));
-    tick.best_ask_qty    = std::stod(std::string(doc["A"].get_string().value()));
+    tick.best_bid_price  = parse_double(doc["b"].get_string().value());
+    tick.best_bid_qty    = parse_double(doc["B"].get_string().value());
+    tick.best_ask_price  = parse_double(doc["a"].get_string().value());
+    tick.best_ask_qty    = parse_double(doc["A"].get_string().value());
     tick.timestamp       = now_ms();
     tick.local_timestamp = tick.timestamp;
 
@@ -371,12 +386,12 @@ void BinanceAdapter::handle_kline(simdjson::ondemand::document& doc) {
     kline.interval        = std::string(k["i"].get_string().value());
     kline.open_time       = k["t"].get_int64().value();
     kline.close_time      = k["T"].get_int64().value();
-    kline.open            = std::stod(std::string(k["o"].get_string().value()));
-    kline.close           = std::stod(std::string(k["c"].get_string().value()));
-    kline.high            = std::stod(std::string(k["h"].get_string().value()));
-    kline.low             = std::stod(std::string(k["l"].get_string().value()));
-    kline.volume          = std::stod(std::string(k["v"].get_string().value()));
-    kline.quote_volume    = std::stod(std::string(k["q"].get_string().value()));
+    kline.open            = parse_double(k["o"].get_string().value());
+    kline.close           = parse_double(k["c"].get_string().value());
+    kline.high            = parse_double(k["h"].get_string().value());
+    kline.low             = parse_double(k["l"].get_string().value());
+    kline.volume          = parse_double(k["v"].get_string().value());
+    kline.quote_volume    = parse_double(k["q"].get_string().value());
     kline.num_trades      = k["n"].get_int64().value();
     kline.is_closed       = k["x"].get_bool().value();
     kline.timestamp       = event_time;
@@ -394,6 +409,23 @@ void BinanceAdapter::schedule_sync(std::string exchange_symbol) {
     awaiting_first_.erase(exchange_symbol);
     event_buffers_[exchange_symbol] = {};
     net::co_spawn(ioc_, sync_orderbook(std::move(exchange_symbol)), net::detached);
+}
+
+bool BinanceAdapter::needs_refill(const std::string& exchange_symbol, const Orderbook& ob) {
+    const bool full = ob.bids.size() >= depth_levels_ && ob.asks.size() >= depth_levels_;
+    if (full) {
+        full_books_.insert(exchange_symbol);
+        return false;
+    }
+    // A thin market that never filled the depth is not a sweep.
+    if (!full_books_.contains(exchange_symbol)) return false;
+
+    const double now = steady_seconds();
+    auto [it, first] = last_refill_.try_emplace(exchange_symbol, now);
+    if (!first && now - it->second < kRefillCooldownSeconds) return false;
+    it->second = now;
+    full_books_.erase(exchange_symbol);
+    return true;
 }
 
 net::awaitable<void> BinanceAdapter::retry_sync(std::string exchange_symbol) {
@@ -416,6 +448,9 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
 
         const double rest_start = steady_seconds();
         auto resp = co_await fetch_snapshot_(rest_host_, target);
+        // The book this sync publishes comes from this response, not from
+        // whichever WebSocket frame was read last.
+        frame_recv_ns_ = steady_ns();
         get_metrics().observe_rest_snapshot(exchange_name_,
                                             steady_seconds() - rest_start);
         auto& body = resp.body;
@@ -433,17 +468,17 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
         for (auto bid : doc["bids"].get_array()) {
             auto arr = bid.get_array().value();
             auto it  = arr.begin();
-            double price = std::stod(std::string((*it).get_string().value()));
+            double price = parse_double((*it).get_string().value());
             ++it;
-            double qty   = std::stod(std::string((*it).get_string().value()));
+            double qty   = parse_double((*it).get_string().value());
             ob.apply_bid(price, qty);
         }
         for (auto ask : doc["asks"].get_array()) {
             auto arr = ask.get_array().value();
             auto it  = arr.begin();
-            double price = std::stod(std::string((*it).get_string().value()));
+            double price = parse_double((*it).get_string().value());
             ++it;
-            double qty   = std::stod(std::string((*it).get_string().value()));
+            double qty   = parse_double((*it).get_string().value());
             ob.apply_ask(price, qty);
         }
 
@@ -522,17 +557,17 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
                 for (auto arr : buf_doc["b"].get_array()) {
                     auto a = arr.get_array().value();
                     auto it = a.begin();
-                    double price = std::stod(std::string((*it).get_string().value()));
+                    double price = parse_double((*it).get_string().value());
                     ++it;
-                    double qty   = std::stod(std::string((*it).get_string().value()));
+                    double qty   = parse_double((*it).get_string().value());
                     local_ob.apply_bid(price, qty);
                 }
                 for (auto arr : buf_doc["a"].get_array()) {
                     auto a = arr.get_array().value();
                     auto it = a.begin();
-                    double price = std::stod(std::string((*it).get_string().value()));
+                    double price = parse_double((*it).get_string().value());
                     ++it;
-                    double qty   = std::stod(std::string((*it).get_string().value()));
+                    double qty   = parse_double((*it).get_string().value());
                     local_ob.apply_ask(price, qty);
                 }
                 local_ob.sequence = final_id;
@@ -566,6 +601,7 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
         syncing_.erase(exchange_symbol);
 
         auto& synced_ob = orderbooks_[exchange_symbol];
+        synced_ob.trim(book_window(depth_levels_));
         emit(DataType::Depth, exchange_symbol, "snapshot",
              synced_ob.snapshot(depth_levels_));
 

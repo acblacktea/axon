@@ -38,13 +38,13 @@ private:
     friend struct AdapterTestAccess;
 
     // ----- WebSocket callbacks -----
-    void on_ws_message(std::string_view raw);
+    void on_ws_message(simdjson::padded_string_view raw);
     void on_ws_state_change(bool connected);
 
     net::awaitable<void> subscribe_topics();
 
     // ----- message handling -----
-    void handle_message(std::string_view raw);
+    void handle_message(simdjson::padded_string_view raw);
     void handle_orderbook(simdjson::ondemand::document& doc,
                           const std::string& symbol, bool is_bbo);
     void handle_kline(simdjson::ondemand::document& doc,

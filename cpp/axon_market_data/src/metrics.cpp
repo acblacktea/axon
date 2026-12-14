@@ -47,6 +47,7 @@ std::string_view to_string(ResyncReason reason) {
     case ResyncReason::StreamRestart:    return "stream_restart";
     case ResyncReason::Disconnect:       return "disconnect";
     case ResyncReason::SnapshotFailed:   return "snapshot_failed";
+    case ResyncReason::DepthExhausted:   return "depth_exhausted";
     }
     return "unknown";
 }

@@ -13,6 +13,7 @@
 #include <boost/asio/ssl.hpp>
 #include <boost/beast.hpp>
 #include <boost/beast/ssl.hpp>
+#include <simdjson.h>
 #include "axon/log/log.h"
 
 namespace axon::market_data {
@@ -28,7 +29,11 @@ using WsStream = websocket::stream<beast::ssl_stream<beast::tcp_stream>>;
 
 class WebSocketClient : public std::enable_shared_from_this<WebSocketClient> {
 public:
-    using MessageCallback = std::function<void(std::string_view)>;
+    // The frame, in the client's own receive buffer, with SIMDJSON_PADDING
+    // readable bytes after it: parse it in place, no copy. Valid only for the
+    // duration of the call. recv_ns: steady_ns() when the read returned it.
+    using MessageCallback =
+        std::function<void(simdjson::padded_string_view, std::int64_t recv_ns)>;
     using StateCallback   = std::function<void(bool connected)>;
 
     struct Config {

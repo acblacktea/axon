@@ -66,6 +66,7 @@ bool ShmPublisher::publish(const MarketDataEvent& event) {
             using T = std::decay_t<decltype(d)>;
             h.exchange_ts_ms = d.timestamp;
             h.local_ts_ms    = d.local_timestamp;
+            h.recv_ns        = event.recv_ns;
             if constexpr (std::is_same_v<T, OrderbookSnapshot>) {
                 constexpr auto kMaxSide = std::numeric_limits<std::uint16_t>::max();
                 if (d.bids.size() > kMaxSide || d.asks.size() > kMaxSide) return;

@@ -1,4 +1,5 @@
 #include "axon/market_data/hyperliquid_adapter.h"
+#include "axon/market_data/parse.h"
 
 #include "axon/market_data/metrics.h"
 
@@ -51,7 +52,10 @@ HyperliquidAdapter::HyperliquidAdapter(net::io_context& ioc,
 
     ws_client_ = std::make_shared<WebSocketClient>(
         ioc_, std::move(ws_cfg),
-        [this](std::string_view msg) { on_ws_message(msg); },
+        [this](simdjson::padded_string_view msg, std::int64_t recv_ns) {
+            frame_recv_ns_ = recv_ns;
+            on_ws_message(msg);
+        },
         [this](bool connected)       { on_ws_state_change(connected); },
         logger_);
 }
@@ -101,7 +105,7 @@ void HyperliquidAdapter::stop() {
 // WebSocket callbacks
 // ---------------------------------------------------------------------------
 
-void HyperliquidAdapter::on_ws_message(std::string_view raw) {
+void HyperliquidAdapter::on_ws_message(simdjson::padded_string_view raw) {
     handle_message(raw);
 }
 
@@ -141,10 +145,10 @@ net::awaitable<void> HyperliquidAdapter::subscribe_all() {
 // Message dispatch
 // ---------------------------------------------------------------------------
 
-void HyperliquidAdapter::handle_message(std::string_view raw) {
+void HyperliquidAdapter::handle_message(simdjson::padded_string_view raw) {
     handle_frame([&] {
-        simdjson::padded_string padded(raw);
-        auto doc = json_parser_.iterate(padded).value();
+        // In place: the WS client leaves the padding behind the frame.
+        auto doc = json_parser_.iterate(raw).value();
 
         auto channel_field = doc["channel"];
         if (!has_field(channel_field)) return;
@@ -192,8 +196,8 @@ void HyperliquidAdapter::handle_l2_book(simdjson::ondemand::value data) {
         for (auto level : side_levels.get_array().value()) {
             if (out.size() >= depth_levels_) break;
             auto lvl = level.get_object().value();
-            double px = std::stod(std::string(lvl["px"].get_string().value()));
-            double sz = std::stod(std::string(lvl["sz"].get_string().value()));
+            double px = parse_double(lvl["px"].get_string().value());
+            double sz = parse_double(lvl["sz"].get_string().value());
             out.push_back({px, sz});
         }
         if (++side == 2) break;
@@ -224,8 +228,8 @@ void HyperliquidAdapter::handle_bbo(simdjson::ondemand::value data) {
     for (auto level : obj["bbo"].get_array()) {
         if (!level.is_null()) {
             auto lvl = level.get_object().value();
-            double px = std::stod(std::string(lvl["px"].get_string().value()));
-            double sz = std::stod(std::string(lvl["sz"].get_string().value()));
+            double px = parse_double(lvl["px"].get_string().value());
+            double sz = parse_double(lvl["sz"].get_string().value());
             if (side == 0) { tick.best_bid_price = px; tick.best_bid_qty = sz; }
             else           { tick.best_ask_price = px; tick.best_ask_qty = sz; }
         }
@@ -255,11 +259,11 @@ void HyperliquidAdapter::handle_candle(simdjson::ondemand::value data) {
     kline.interval     = std::string(obj["i"].get_string().value());
     kline.open_time    = open_time;
     kline.close_time   = close_time;
-    kline.open         = std::stod(std::string(obj["o"].get_string().value()));
-    kline.close        = std::stod(std::string(obj["c"].get_string().value()));
-    kline.high         = std::stod(std::string(obj["h"].get_string().value()));
-    kline.low          = std::stod(std::string(obj["l"].get_string().value()));
-    kline.volume       = std::stod(std::string(obj["v"].get_string().value()));
+    kline.open         = parse_double(obj["o"].get_string().value());
+    kline.close        = parse_double(obj["c"].get_string().value());
+    kline.high         = parse_double(obj["h"].get_string().value());
+    kline.low          = parse_double(obj["l"].get_string().value());
+    kline.volume       = parse_double(obj["v"].get_string().value());
     kline.quote_volume = 0.0; // not provided by Hyperliquid
     kline.num_trades   = obj["n"].get_int64().value();
     kline.is_closed    = (now_ms() > close_time);

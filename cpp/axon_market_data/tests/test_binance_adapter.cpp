@@ -446,6 +446,47 @@ TEST_F(BinanceTest, PublishedDepthIsCappedAtDepthLevels) {
     EXPECT_DOUBLE_EQ(sink.last_book().bids[1].price, 4.0);
 }
 
+namespace {
+// `n` levels counting down from `top` (bids) or up from it (asks), all size 1;
+// size 0 when `remove` is set.
+std::string ladder(int top, int n, int step, bool remove = false) {
+    std::string s = "[";
+    for (int i = 0; i < n; ++i)
+        s += (i ? "," : "") + std::string("[\"") + std::to_string(top + i * step) + "\",\"" +
+             (remove ? "0" : "1") + "\"]";
+    return s + "]";
+}
+} // namespace
+
+// Depth 10 keeps 50 levels. A sweep of 45 bids leaves 5: the diff stream will
+// never re-send the levels past 50, so the book is re-seeded from REST.
+TEST_F(BinanceTest, SweepPastTheKeptLevelsReseedsTheBook) {
+    auto a = make(MarketType::UsdtFutures, {"ETH_USDT_PERP"}, {}, {}, 10);
+    sync(*a, "ETHUSDT", 100, ladder(1000, 60, -1), ladder(1001, 60, 1));
+    A::feed(*a, depth_update("ETHUSDT", 100, 104, "[]", "[]", 99));  // full: arms the backstop
+    ASSERT_EQ(rest->targets.size(), 1u);
+
+    A::feed(*a, depth_update("ETHUSDT", 105, 106, ladder(1000, 45, -1, true), "[]", 104));
+    EXPECT_EQ(sink.last_book().bids.size(), 5u);  // still published, top intact
+    EXPECT_DOUBLE_EQ(sink.last_book().bids.front().price, 955.0);
+
+    // ...and re-seeded: the fresh snapshot is full again.
+    rest->bodies.push_back(snapshot_body(110, ladder(955, 60, -1), ladder(1001, 60, 1)));
+    drain(ioc);
+    EXPECT_EQ(rest->targets.size(), 2u);
+    EXPECT_EQ(sink.last_book().bids.size(), 10u);
+    EXPECT_EQ(metric("axon_mds_orderbook_resync_total", {{"exchange", "binance_usdt_futures"},
+                                                         {"reason", "depth_exhausted"}}), 1.0);
+}
+
+// A market that never had the depth is thin, not swept.
+TEST_F(BinanceTest, ThinBookIsNotReseeded) {
+    auto a = make(MarketType::UsdtFutures, {"ETH_USDT_PERP"}, {}, {}, 10);
+    sync(*a, "ETHUSDT", 100, ladder(1000, 5, -1), ladder(1001, 5, 1));
+    A::feed(*a, depth_update("ETHUSDT", 100, 104, ladder(1000, 2, -1, true), "[]", 99));
+    EXPECT_EQ(rest->targets.size(), 1u);
+}
+
 // ===========================================================================
 // Orderbook: futures
 //

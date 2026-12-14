@@ -4,6 +4,8 @@
 
 #include "test_support.h"
 
+#include "axon/market_data/parse.h"
+
 #include <glaze/glaze.hpp>
 
 namespace mds_test {
@@ -130,6 +132,43 @@ TEST(Serialization, KlineJsonShape) {
               R"({"symbol":"ETH_USD_PERP","exchange":"hyperliquid","interval":"1m","open_time":0,)"
               R"("close_time":59999,"open":1,"high":2,"low":0.5,"close":1.5,"volume":10,)"
               R"("quote_volume":20,"num_trades":3,"is_closed":true,"timestamp":7,"local_timestamp":8})");
+}
+
+// ---------------------------------------------------------------------------
+// Book window and number parsing
+// ---------------------------------------------------------------------------
+
+TEST(OrderbookTrim, KeepsTheBestLevelsOnEachSide) {
+    Orderbook ob;
+    for (int i = 0; i < 10; ++i) {
+        ob.apply_bid(100.0 - i, 1.0);
+        ob.apply_ask(101.0 + i, 1.0);
+    }
+    ob.trim(3);
+    ASSERT_EQ(ob.bids.size(), 3u);
+    ASSERT_EQ(ob.asks.size(), 3u);
+    EXPECT_EQ(ob.bids.begin()->first, 100.0);
+    EXPECT_EQ(std::prev(ob.bids.end())->first, 98.0);
+    EXPECT_EQ(ob.asks.begin()->first, 101.0);
+    EXPECT_EQ(std::prev(ob.asks.end())->first, 103.0);
+
+    ob.trim(50);  // already inside the window: untouched
+    EXPECT_EQ(ob.bids.size(), 3u);
+}
+
+TEST(OrderbookTrim, WindowIsTwiceThePublishedDepthButAtLeastFifty) {
+    EXPECT_EQ(book_window(5), 50u);
+    EXPECT_EQ(book_window(25), 50u);
+    EXPECT_EQ(book_window(400), 800u);
+}
+
+TEST(ParseNumbers, MatchStodAndRejectGarbage) {
+    for (const char* s : {"0", "0.1", "97123.45", "0.00012300", "1e-8", "123456789.123456789"})
+        EXPECT_EQ(parse_double(s), std::stod(s)) << s;
+    EXPECT_EQ(parse_int64("1797136833232"), 1797136833232LL);
+    EXPECT_THROW(parse_double(""), std::invalid_argument);
+    EXPECT_THROW(parse_double("abc"), std::invalid_argument);
+    EXPECT_THROW(parse_int64("x1"), std::invalid_argument);
 }
 
 }  // namespace

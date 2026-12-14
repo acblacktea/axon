@@ -1,4 +1,5 @@
 #include "axon/market_data/bitget_adapter.h"
+#include "axon/market_data/parse.h"
 
 #include "axon/market_data/metrics.h"
 
@@ -83,7 +84,10 @@ BitgetAdapter::BitgetAdapter(net::io_context& ioc,
 
     ws_client_ = std::make_shared<WebSocketClient>(
         ioc_, std::move(ws_cfg),
-        [this](std::string_view msg) { on_ws_message(msg); },
+        [this](simdjson::padded_string_view msg, std::int64_t recv_ns) {
+            frame_recv_ns_ = recv_ns;
+            on_ws_message(msg);
+        },
         [this](bool connected)       { on_ws_state_change(connected); },
         logger_);
 }
@@ -129,7 +133,7 @@ void BitgetAdapter::stop() {
 // WebSocket callbacks
 // ---------------------------------------------------------------------------
 
-void BitgetAdapter::on_ws_message(std::string_view raw) {
+void BitgetAdapter::on_ws_message(simdjson::padded_string_view raw) {
     handle_message(raw);
 }
 
@@ -180,12 +184,12 @@ net::awaitable<void> BitgetAdapter::resubscribe_book(std::string symbol) {
 // Message dispatch
 // ---------------------------------------------------------------------------
 
-void BitgetAdapter::handle_message(std::string_view raw) {
+void BitgetAdapter::handle_message(simdjson::padded_string_view raw) {
     if (raw == "pong") return;
 
     handle_frame([&] {
-        simdjson::padded_string padded(raw);
-        auto doc = json_parser_.iterate(padded).value();
+        // In place: the WS client leaves the padding behind the frame.
+        auto doc = json_parser_.iterate(raw).value();
 
         // Field order in Bitget pushes: action, arg, data, ts. Control frames
         // carry "event" first instead.
@@ -236,9 +240,9 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
             for (auto level : levels) {
                 auto arr = level.get_array().value();
                 auto it  = arr.begin();
-                const double price = std::stod(std::string((*it).get_string().value()));
+                const double price = parse_double((*it).get_string().value());
                 ++it;
-                const double qty   = std::stod(std::string((*it).get_string().value()));
+                const double qty   = parse_double((*it).get_string().value());
                 if (is_bid) book.apply_bid(price, qty);
                 else        book.apply_ask(price, qty);
             }
@@ -254,7 +258,7 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
         if (has_field(pseq_field)) pseq = pseq_field.get_int64().value();
         int64_t ts = 0;
         auto ts_field = obj["ts"];
-        if (has_field(ts_field)) ts = std::stoll(std::string(ts_field.get_string().value()));
+        if (has_field(ts_field)) ts = parse_int64(ts_field.get_string().value());
 
         if (is_snapshot) {
             fresh.symbol          = to_unified_symbol(symbol);
@@ -263,6 +267,7 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
             fresh.timestamp       = ts;
             fresh.local_timestamp = now_ms();
             books_[symbol] = std::move(fresh);
+            books_[symbol].trim(book_window(depth_levels_));
             emit(DataType::Depth, symbol, "snapshot", books_[symbol].snapshot(depth_levels_));
             continue;
         }
@@ -282,6 +287,7 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
         book.sequence        = seq;
         book.timestamp       = ts;
         book.local_timestamp = now_ms();
+        book.trim(book_window(depth_levels_));
         emit(DataType::Depth, symbol, "update", book.snapshot(depth_levels_));
     }
 }

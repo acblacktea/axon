@@ -85,6 +85,18 @@ TEST_F(BitgetTest, TickerAndKlineAreReportedUnsupported) {
 // Depth
 // ===========================================================================
 
+// Every event carries the moment its frame reached user space, so a reader
+// on this host can measure the system's own latency as now - recv_ns.
+TEST_F(BitgetTest, EventsCarryTheirFramesReceiveTime) {
+    auto a = make(MarketType::UsdtFutures, {"BTC_USDT_PERP"});
+    A::feed_at(*a, books("books50", "BTCUSDT", "snapshot", R"([["1","1"]])", R"([["2","1"]])", 10, 0),
+               111);
+    A::feed_at(*a, books("books50", "BTCUSDT", "update", R"([["1","2"]])", "[]", 11, 10), 222);
+    ASSERT_EQ(sink.size(), 2u);
+    EXPECT_EQ(sink.events[0].recv_ns, 111);
+    EXPECT_EQ(sink.events[1].recv_ns, 222);
+}
+
 TEST_F(BitgetTest, SnapshotThenIncrementsMaintainTheBook) {
     auto a = make(MarketType::UsdtFutures, {"BTC_USDT_PERP"});
     A::feed(*a, books("books50", "BTCUSDT", "snapshot", R"([["48474.8","1"],["48474.7","2"]])",

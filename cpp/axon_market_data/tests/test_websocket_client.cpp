@@ -30,7 +30,7 @@ protected:
 
     std::shared_ptr<WebSocketClient> make(WebSocketClient::Config c) {
         client = std::make_shared<WebSocketClient>(
-            ioc, std::move(c), [this](std::string_view m) { messages.emplace_back(m); },
+            ioc, std::move(c), [this](simdjson::padded_string_view m, std::int64_t) { messages.emplace_back(m); },
             [this](bool up) { states.push_back({up, steady_seconds()}); }, log.logger);
         return client;
     }

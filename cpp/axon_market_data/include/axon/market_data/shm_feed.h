@@ -64,7 +64,7 @@ namespace axon::market_data::shm {
 // ---------------------------------------------------------------------------
 
 inline constexpr std::uint64_t kMagic = 0x4158'4D44'5348'4D31ULL;  // "AXMDSHM1"
-inline constexpr std::uint32_t kVersion = 1;
+inline constexpr std::uint32_t kVersion = 2;  // 2: EventHeader.recv_ns
 // Every record starts on this boundary, so a header always fits in front of
 // the end of the ring -- the padding record that fills the gap needs 16 bytes.
 inline constexpr std::size_t kRecordAlign = 16;
@@ -100,13 +100,17 @@ struct EventHeader {
   // system-wide, so a reader on the same host gets the one-way latency of
   // this hop as now - publish_ns.
   std::int64_t publish_ns;
+  // steady_clock when the source frame reached the MDS's user space (its
+  // WebSocket read returned). now - recv_ns is the whole system's latency:
+  // parse, book, publish and this hop.
+  std::int64_t recv_ns;
   std::int64_t book_sequence;  // depth: the exchange's update id; otherwise 0
   std::uint16_t bid_count;     // depth only
   std::uint16_t ask_count;
   EventKind kind;
   std::uint8_t reserved[3];
 };
-static_assert(sizeof(EventHeader) == 104);
+static_assert(sizeof(EventHeader) == 112);
 
 // A depth record's body: bid_count bids (best first), then ask_count asks.
 struct Level {
@@ -240,7 +244,10 @@ class Writer {
     if (fd >= 0) {
       struct stat st {};
       if (::fstat(fd, &st) == 0 && static_cast<std::size_t>(st.st_size) == size) {
-        void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        // MAP_POPULATE here too: the pages survive in /dev/shm, but this
+        // process's page tables do not, and without it every 4 KB page the
+        // write cursor reaches costs a minor fault on the event loop.
+        void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
         if (p != MAP_FAILED) {
           const auto* h = static_cast<const SegmentHeader*>(p);
           reuse = h->magic == kMagic && h->version == kVersion && h->capacity == capacity;
@@ -434,7 +441,8 @@ class Reader {
       throw std::runtime_error(name_ + " is not a market data segment");
     }
     const auto size = static_cast<std::size_t>(st.st_size);
-    void* p = ::mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
+    // Fault every page in now rather than one per 4 KB on the read path.
+    void* p = ::mmap(nullptr, size, PROT_READ, MAP_SHARED | MAP_POPULATE, fd, 0);
     ::close(fd);
     if (p == MAP_FAILED) detail::fail("mmap " + name_);
     map_ = detail::Mapping(p, size);
