@@ -251,12 +251,12 @@ void OkxAdapter::apply_levels(Orderbook& book, simdjson::ondemand::array levels,
         ++it;
         std::string qty_str((*it).get_string().value());
 
-        double price = parse_double(price_str);
-        double qty   = parse_double(qty_str);
+        Price price = parse_price(price_str);
+        Qty qty   = parse_price(qty_str);
 
         // The checksum consumes "<price>:<qty>" pairs, so store that exact text.
         std::string raw;
-        if (qty != 0.0 && cfg_.verify_checksum) {
+        if (!qty.is_zero() && cfg_.verify_checksum) {
             raw.reserve(price_str.size() + 1 + qty_str.size());
             raw += price_str;
             raw += ':';
@@ -379,18 +379,14 @@ std::string okx_checksum_string(const Orderbook& book, size_t levels) {
     std::string s;
     s.reserve(levels * 40);
 
-    auto bid_it = book.bids.begin();
-    auto ask_it = book.asks.begin();
     for (size_t i = 0; i < levels; ++i) {
-        if (bid_it != book.bids.end()) {
+        if (i < book.bids.size()) {
             if (!s.empty()) s += ':';
-            s += bid_it->second.raw;
-            ++bid_it;
+            s += book.bids.raw_at(i);
         }
-        if (ask_it != book.asks.end()) {
+        if (i < book.asks.size()) {
             if (!s.empty()) s += ':';
-            s += ask_it->second.raw;
-            ++ask_it;
+            s += book.asks.raw_at(i);
         }
     }
     return s;
@@ -423,17 +419,17 @@ void OkxAdapter::handle_bbo(simdjson::ondemand::document& doc,
         for (auto ask : obj["asks"].get_array().value()) {
             auto arr = ask.get_array().value();
             auto it  = arr.begin();
-            tick.best_ask_price = parse_double((*it).get_string().value());
+            tick.best_ask_price = parse_price((*it).get_string().value());
             ++it;
-            tick.best_ask_qty   = parse_double((*it).get_string().value());
+            tick.best_ask_qty   = parse_price((*it).get_string().value());
             break;
         }
         for (auto bid : obj["bids"].get_array().value()) {
             auto arr = bid.get_array().value();
             auto it  = arr.begin();
-            tick.best_bid_price = parse_double((*it).get_string().value());
+            tick.best_bid_price = parse_price((*it).get_string().value());
             ++it;
-            tick.best_bid_qty   = parse_double((*it).get_string().value());
+            tick.best_bid_qty   = parse_price((*it).get_string().value());
             break;
         }
 
@@ -469,10 +465,10 @@ void OkxAdapter::handle_candle(simdjson::ondemand::document& doc,
         kline.interval        = "1m";
         kline.open_time       = parse_int64(f[0]);
         kline.close_time      = kline.open_time + 60'000 - 1;
-        kline.open            = parse_double(f[1]);
-        kline.high            = parse_double(f[2]);
-        kline.low             = parse_double(f[3]);
-        kline.close           = parse_double(f[4]);
+        kline.open            = parse_price(f[1]);
+        kline.high            = parse_price(f[2]);
+        kline.low             = parse_price(f[3]);
+        kline.close           = parse_price(f[4]);
         kline.volume          = parse_double(f[5]);
         kline.quote_volume    = parse_double(f[7]);
         kline.num_trades      = 0; // not provided by OKX

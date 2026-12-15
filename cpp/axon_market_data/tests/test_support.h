@@ -110,6 +110,12 @@ namespace mds_test {
 
 using namespace axon::market_data;
 
+// Prices are core::Decimal; tests write them as double literals.
+inline Price  dec(double v) { return Price::from_double(v); }
+inline Price  dec(Price v) { return v; }
+inline double dbl(double v) { return v; }
+inline double dbl(Price v) { return v.to_double(); }
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------

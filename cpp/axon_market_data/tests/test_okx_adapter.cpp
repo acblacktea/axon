@@ -87,10 +87,10 @@ TEST_F(OkxTest, SnapshotSeedsTheBook) {
     const auto& b = sink.last_book();
     EXPECT_EQ(b.sequence, 100);
     ASSERT_EQ(b.bids.size(), 2u);
-    EXPECT_DOUBLE_EQ(b.bids[0].price, 2000.1);
-    EXPECT_DOUBLE_EQ(b.bids[1].price, 2000.0);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].price), dbl(2000.1));
+    EXPECT_DOUBLE_EQ(dbl(b.bids[1].price), dbl(2000.0));
     ASSERT_EQ(b.asks.size(), 1u);
-    EXPECT_DOUBLE_EQ(b.asks[0].quantity, 3.0);
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].quantity), dbl(3.0));
 }
 
 TEST_F(OkxTest, UpdateChainingOnPrevSeqIdIsApplied) {
@@ -103,9 +103,9 @@ TEST_F(OkxTest, UpdateChainingOnPrevSeqIdIsApplied) {
     EXPECT_EQ(sink.last().event_type, "update");
     const auto& b = sink.last_book();
     EXPECT_EQ(b.sequence, 101);
-    EXPECT_DOUBLE_EQ(b.bids[0].quantity, 9.0);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].quantity), dbl(9.0));
     ASSERT_EQ(b.asks.size(), 1u);  // 2000.2 removed, 2000.4 added
-    EXPECT_DOUBLE_EQ(b.asks[0].price, 2000.4);
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].price), dbl(2000.4));
 }
 
 // seqId == prevSeqId with no levels is OKX's "nothing changed" heartbeat.
@@ -183,7 +183,7 @@ TEST_F(OkxTest, Books5MessagesAreSnapshots) {
     ASSERT_EQ(sink.size(), 2u);
     EXPECT_EQ(sink.last().event_type, "snapshot");
     ASSERT_EQ(sink.last_book().asks.size(), 1u);  // replaced, not merged
-    EXPECT_DOUBLE_EQ(sink.last_book().asks[0].price, 2002.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().asks[0].price), dbl(2002.0));
     EXPECT_EQ(sink.last_book().sequence, 2);
 }
 
@@ -193,9 +193,9 @@ TEST_F(OkxTest, Books5MessagesAreSnapshots) {
 
 TEST(OkxChecksum, InterleavesBidAndAskLevels) {
     Orderbook b;
-    b.apply_bid(2000.1, 1, "2000.1:1");
-    b.apply_bid(2000.0, 2, "2000.0:2");
-    b.apply_ask(2000.2, 3, "2000.2:3");
+    b.apply_bid(dec(2000.1), dec(1), "2000.1:1");
+    b.apply_bid(dec(2000.0), dec(2), "2000.0:2");
+    b.apply_ask(dec(2000.2), dec(3), "2000.2:3");
     // When one side runs out the other continues alone.
     EXPECT_EQ(okx_checksum_string(b, 25), "2000.1:1:2000.2:3:2000.0:2");
     EXPECT_EQ(okx_checksum(b, 25), kChecksum);
@@ -204,10 +204,10 @@ TEST(OkxChecksum, InterleavesBidAndAskLevels) {
 // The worked example from OKX's API documentation.
 TEST(OkxChecksum, MatchesTheVenuesDocumentedExample) {
     Orderbook b;
-    b.apply_bid(3366.1, 7, "3366.1:7");
-    b.apply_bid(3366.0, 6, "3366:6");
-    b.apply_ask(3366.8, 9, "3366.8:9");
-    b.apply_ask(3368.0, 8, "3368:8");
+    b.apply_bid(dec(3366.1), dec(7), "3366.1:7");
+    b.apply_bid(dec(3366.0), dec(6), "3366:6");
+    b.apply_ask(dec(3366.8), dec(9), "3366.8:9");
+    b.apply_ask(dec(3368.0), dec(8), "3368:8");
     EXPECT_EQ(okx_checksum_string(b, 25), "3366.1:7:3366.8:9:3366:6:3368:8");
     EXPECT_EQ(okx_checksum(b, 25), -1881014294);
 }
@@ -215,8 +215,8 @@ TEST(OkxChecksum, MatchesTheVenuesDocumentedExample) {
 TEST(OkxChecksum, OnlyTheTopLevelsCount) {
     Orderbook b;
     for (int i = 0; i < 30; ++i) {
-        b.apply_bid(100.0 - i, 1, std::to_string(100 - i) + ":1");
-        b.apply_ask(200.0 + i, 1, std::to_string(200 + i) + ":1");
+        b.apply_bid(dec(100.0 - i), dec(1), std::to_string(100 - i) + ":1");
+        b.apply_ask(dec(200.0 + i), dec(1), std::to_string(200 + i) + ":1");
     }
     auto s = okx_checksum_string(b, 25);
     EXPECT_NE(s.find("76:1"), std::string::npos);   // 25th bid
@@ -301,10 +301,10 @@ TEST_F(OkxTest, BboBecomesATicker) {
     EXPECT_EQ(sink.last().data_type, DataType::Ticker);
     EXPECT_EQ(sink.last().symbol, "ETH_USDT_PERP");
     const auto& t = sink.ticker(0);
-    EXPECT_DOUBLE_EQ(t.best_bid_price, 2000.1);
-    EXPECT_DOUBLE_EQ(t.best_bid_qty, 1);
-    EXPECT_DOUBLE_EQ(t.best_ask_price, 2000.2);
-    EXPECT_DOUBLE_EQ(t.best_ask_qty, 3);
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_price), dbl(2000.1));
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_qty), dbl(1));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_price), dbl(2000.2));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_qty), dbl(3));
     EXPECT_EQ(t.timestamp, ts);
     EXPECT_EQ(metric("axon_mds_message_age_seconds_count",
                      {{"exchange", "okx"}, {"data_type", "ticker"}}), 1.0);
@@ -326,12 +326,12 @@ TEST_F(OkxTest, CandleMapsTheArrayLayout) {
     EXPECT_EQ(k.interval, "1m");
     EXPECT_EQ(k.open_time, 1700000000000);
     EXPECT_EQ(k.close_time, 1700000059999);
-    EXPECT_DOUBLE_EQ(k.open, 2000);
-    EXPECT_DOUBLE_EQ(k.high, 2010);
-    EXPECT_DOUBLE_EQ(k.low, 1990);
-    EXPECT_DOUBLE_EQ(k.close, 2005);
-    EXPECT_DOUBLE_EQ(k.volume, 100);
-    EXPECT_DOUBLE_EQ(k.quote_volume, 200500);
+    EXPECT_DOUBLE_EQ(dbl(k.open), dbl(2000));
+    EXPECT_DOUBLE_EQ(dbl(k.high), dbl(2010));
+    EXPECT_DOUBLE_EQ(dbl(k.low), dbl(1990));
+    EXPECT_DOUBLE_EQ(dbl(k.close), dbl(2005));
+    EXPECT_DOUBLE_EQ(dbl(k.volume), dbl(100));
+    EXPECT_DOUBLE_EQ(dbl(k.quote_volume), dbl(200500));
     EXPECT_FALSE(k.is_closed);
 }
 

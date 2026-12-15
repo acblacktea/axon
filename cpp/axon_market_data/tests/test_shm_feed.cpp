@@ -24,6 +24,11 @@ namespace shm = axon::market_data::shm;
 
 namespace {
 
+using axon::core::Price;
+inline Price  dec(double v) { return Price::from_double(v); }
+inline double dbl(Price v) { return v.to_double(); }
+inline double dbl(double v) { return v; }
+
 // A segment name no other test (or process) is using, removed afterwards.
 struct Segment {
     std::string name;
@@ -63,13 +68,13 @@ std::span<const std::byte> bytes(const std::vector<T>& v) {
 
 bool write_ticker(shm::Writer& w, const char* symbol, double bid) {
     const auto h = header(symbol);
-    const shm::Ticker t{bid, 1.0, bid + 0.5, 2.0};
+    const shm::Ticker t{dec(bid), dec(1.0), dec(bid + 0.5), dec(2.0)};
     return w.publish(shm::RecordType::kTicker, {bytes(h), bytes(t)});
 }
 
 std::vector<double> drain_bids(shm::Reader& r) {
     std::vector<double> out;
-    while (r.poll([&](const shm::RecordView& v) { out.push_back(v.ticker().bid_price); }) > 0) {
+    while (r.poll([&](const shm::RecordView& v) { out.push_back(dbl(v.ticker().bid_price)); }) > 0) {
     }
     return out;
 }
@@ -88,13 +93,13 @@ TEST(ShmFeed, EachRecordTypeRoundTrips) {
     auto h = header("BTC_USDT_PERP", 2, 1);
     h.book_sequence = 42;
     h.kind = shm::EventKind::kSnapshot;
-    const std::vector<shm::Level> bids{{100.0, 1.0}, {99.5, 2.0}};
-    const std::vector<shm::Level> asks{{100.5, 3.0}};
+    const std::vector<shm::Level> bids{{dec(100.0), dec(1.0)}, {dec(99.5), dec(2.0)}};
+    const std::vector<shm::Level> asks{{dec(100.5), dec(3.0)}};
     ASSERT_TRUE(w.publish(shm::RecordType::kDepth, {bytes(h), bytes(bids), bytes(asks)}));
     ASSERT_TRUE(write_ticker(w, "ETH_USDT_PERP", 3000.0));
     shm::Kline k{};
     put(k.interval, "1m");
-    k.close = 64000.0;
+    k.close = dec(64000.0);
     k.is_closed = 1;
     const auto kh = header("BTC_USDT_PERP");
     ASSERT_TRUE(w.publish(shm::RecordType::kKline, {bytes(kh), bytes(k)}));
@@ -109,18 +114,18 @@ TEST(ShmFeed, EachRecordTypeRoundTrips) {
                 EXPECT_EQ(v.event().book_sequence, 42);
                 ASSERT_EQ(v.bids().size(), 2u);
                 ASSERT_EQ(v.asks().size(), 1u);
-                EXPECT_DOUBLE_EQ(v.bids()[1].price, 99.5);
-                EXPECT_DOUBLE_EQ(v.asks()[0].quantity, 3.0);
+                EXPECT_DOUBLE_EQ(dbl(v.bids()[1].price), dbl(99.5));
+                EXPECT_DOUBLE_EQ(dbl(v.asks()[0].quantity), dbl(3.0));
                 seen.push_back("depth");
                 break;
             case shm::RecordType::kTicker:
                 EXPECT_EQ(v.symbol(), "ETH_USDT_PERP");
-                EXPECT_DOUBLE_EQ(v.ticker().ask_price, 3000.5);
+                EXPECT_DOUBLE_EQ(dbl(v.ticker().ask_price), dbl(3000.5));
                 seen.push_back("ticker");
                 break;
             case shm::RecordType::kKline:
                 EXPECT_EQ(std::string(v.kline().interval), "1m");
-                EXPECT_DOUBLE_EQ(v.kline().close, 64000.0);
+                EXPECT_DOUBLE_EQ(dbl(v.kline().close), dbl(64000.0));
                 EXPECT_EQ(v.kline().is_closed, 1);
                 seen.push_back("kline");
                 break;
@@ -306,7 +311,7 @@ TEST(ShmFeed, ConcurrentReadingNeverDeliversATornRecord) {
         for (int i = 1; i <= kRecords; ++i) {
             // Every field derives from i, so a mix of two records shows.
             for (std::size_t j = 0; j < kLevels; ++j) {
-                levels[j] = {static_cast<double>(i), static_cast<double>(i) * 2 + j};
+                levels[j] = {Price::from_integer(i), Price::from_integer(i * 2 + static_cast<std::int64_t>(j))};
             }
             auto h = header("BTC_USDT_PERP", kLevels / 2, kLevels / 2);
             h.book_sequence = i;
@@ -324,11 +329,11 @@ TEST(ShmFeed, ConcurrentReadingNeverDeliversATornRecord) {
         last = i;
         std::size_t j = 0;
         for (const auto& l : v.bids()) {
-            if (l.price != static_cast<double>(i) || l.quantity != i * 2.0 + j) ++torn;
+            if (l.price != Price::from_integer(i) || l.quantity != Price::from_integer(i * 2 + static_cast<std::int64_t>(j))) ++torn;
             ++j;
         }
         for (const auto& l : v.asks()) {
-            if (l.price != static_cast<double>(i) || l.quantity != i * 2.0 + j) ++torn;
+            if (l.price != Price::from_integer(i) || l.quantity != Price::from_integer(i * 2 + static_cast<std::int64_t>(j))) ++torn;
             ++j;
         }
     };
@@ -353,8 +358,8 @@ MarketDataEvent depth_event(std::string symbol) {
     OrderbookSnapshot s;
     s.symbol = symbol;
     s.exchange = "binance_usdt_futures";
-    s.bids = {{100.0, 1.0}, {99.0, 2.0}};
-    s.asks = {{101.0, 3.0}};
+    s.bids = {{dec(100.0), dec(1.0)}, {dec(99.0), dec(2.0)}};
+    s.asks = {{dec(101.0), dec(3.0)}};
     s.sequence = 7;
     s.timestamp = 1'700'000'000'000;
     s.local_timestamp = 1'700'000'000'005;
@@ -388,8 +393,8 @@ TEST(ShmPublisher, ADepthEventBecomesADepthRecord) {
         EXPECT_EQ(v.event().exchange_ts_ms, 1'700'000'000'000);
         EXPECT_EQ(v.event().local_ts_ms, 1'700'000'000'005);
         ASSERT_EQ(v.bids().size(), 2u);
-        EXPECT_DOUBLE_EQ(v.bids()[1].quantity, 2.0);
-        EXPECT_DOUBLE_EQ(v.asks()[0].price, 101.0);
+        EXPECT_DOUBLE_EQ(dbl(v.bids()[1].quantity), dbl(2.0));
+        EXPECT_DOUBLE_EQ(dbl(v.asks()[0].price), dbl(101.0));
         EXPECT_GT(v.event().publish_ns, 0);
         EXPECT_EQ(v.event().recv_ns, 123'456'789);  // carried through untouched
     });
@@ -409,12 +414,12 @@ TEST(ShmPublisher, TickerAndKlineEvents) {
     t.event_type = "update";
     t.symbol = "ETH_USDT_PERP";
     t.exchange = "okx";
-    t.data = TickerData{"ETH_USDT_PERP", "okx", 3000.0, 1.0, 3000.5, 2.0, 1, 2};
+    t.data = TickerData{"ETH_USDT_PERP", "okx", dec(3000.0), dec(1.0), dec(3000.5), dec(2.0), 1, 2};
     ASSERT_TRUE(pub.publish(t));
 
     KlineData kd;
     kd.interval = "1m";
-    kd.close = 3001.0;
+    kd.close = dec(3001.0);
     kd.num_trades = 12;
     kd.is_closed = true;
     MarketDataEvent k;
@@ -429,8 +434,8 @@ TEST(ShmPublisher, TickerAndKlineEvents) {
     r.poll([&](const shm::RecordView& v) {
         types.push_back(v.type());
         if (v.type() == shm::RecordType::kTicker) {
-            EXPECT_DOUBLE_EQ(v.ticker().bid_price, 3000.0);
-            EXPECT_DOUBLE_EQ(v.ticker().ask_quantity, 2.0);
+            EXPECT_DOUBLE_EQ(dbl(v.ticker().bid_price), dbl(3000.0));
+            EXPECT_DOUBLE_EQ(dbl(v.ticker().ask_quantity), dbl(2.0));
         } else {
             EXPECT_EQ(std::string(v.kline().interval), "1m");
             EXPECT_EQ(v.kline().num_trades, 12);

@@ -240,9 +240,9 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
             for (auto level : levels) {
                 auto arr = level.get_array().value();
                 auto it  = arr.begin();
-                const double price = parse_double((*it).get_string().value());
+                const Price price = parse_price((*it).get_string().value());
                 ++it;
-                const double qty   = parse_double((*it).get_string().value());
+                const Qty qty   = parse_price((*it).get_string().value());
                 if (is_bid) book.apply_bid(price, qty);
                 else        book.apply_ask(price, qty);
             }

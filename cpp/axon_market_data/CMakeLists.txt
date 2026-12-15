@@ -16,8 +16,9 @@ find_package(yaml-cpp CONFIG REQUIRED)
 find_package(prometheus-cpp CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 
-# Shared logging layer (NanoLog underneath), also used by axon_order_execution.
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../axon_log ${CMAKE_BINARY_DIR}/axon_log)
+# Shared with axon_order_execution: core::Decimal (Price / Qty) and the
+# logging layer (NanoLog underneath).
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../axon_common ${CMAKE_BINARY_DIR}/axon_common)
 
 option(AXON_MDS_BUILD_TESTS "Build unit tests" ON)
 
@@ -47,6 +48,7 @@ target_link_libraries(axon_market_data_core PUBLIC
     cppzmq
     yaml-cpp::yaml-cpp
     axon::log
+    axon::common
     prometheus-cpp::pull
     OpenSSL::SSL
     OpenSSL::Crypto
@@ -65,6 +67,7 @@ endif()
 # which is the point, a strategy should not have to either.
 add_executable(mds_shm_subscriber example/shm_subscriber.cpp)
 target_include_directories(mds_shm_subscriber PRIVATE include)
+target_link_libraries(mds_shm_subscriber PRIVATE axon::common)
 
 # Same-host latency, shared memory against ZMQ.
 add_executable(mds_transport_bench bench/transport_bench.cpp)

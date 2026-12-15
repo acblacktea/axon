@@ -22,7 +22,7 @@ namespace net = boost::asio;
 
 // OKX's book checksum, exposed for testing: the exchange only ever sends
 // "checksum":0 today, so this path has no live coverage.
-// Builds "bid1px:bid1sz:ask1px:ask1sz:..." from BookLevel::raw over the top
+// Builds "bid1px:bid1sz:ask1px:ask1sz:..." from BookSide::raw_at() over the top
 // `levels` levels, then CRC32s it as a signed 32-bit value.
 std::string okx_checksum_string(const Orderbook& book, size_t levels);
 int32_t     okx_checksum(const Orderbook& book, size_t levels);

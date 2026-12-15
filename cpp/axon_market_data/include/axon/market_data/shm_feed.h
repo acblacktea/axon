@@ -56,6 +56,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
+
+#include "axon/core/decimal.h"
 
 namespace axon::market_data::shm {
 
@@ -64,7 +67,12 @@ namespace axon::market_data::shm {
 // ---------------------------------------------------------------------------
 
 inline constexpr std::uint64_t kMagic = 0x4158'4D44'5348'4D31ULL;  // "AXMDSHM1"
-inline constexpr std::uint32_t kVersion = 2;  // 2: EventHeader.recv_ns
+// 2: EventHeader.recv_ns. 3: prices and quantities are core::Decimal, not double.
+inline constexpr std::uint32_t kVersion = 3;
+// Decimal places of every Price / Qty in the records. Stored in the segment
+// header and checked on attach: a reader built with another scale would
+// otherwise read prices off by powers of ten without any error.
+inline constexpr std::uint32_t kPriceDecimals = core::Price::kDecimals;
 // Every record starts on this boundary, so a header always fits in front of
 // the end of the ring -- the padding record that fills the gap needs 16 bytes.
 inline constexpr std::size_t kRecordAlign = 16;
@@ -113,27 +121,30 @@ struct EventHeader {
 static_assert(sizeof(EventHeader) == 112);
 
 // A depth record's body: bid_count bids (best first), then ask_count asks.
+// Prices and book quantities: core::Decimal, an int64 of 1e-9 units. Exactly the
+// exchange's decimal text, and directly usable in an engine order (price_raw).
 struct Level {
-  double price;
-  double quantity;
+  core::Price price;
+  core::Qty quantity;
 };
+static_assert(sizeof(Level) == 16 && std::is_trivially_copyable_v<Level>);
 
 struct Ticker {
-  double bid_price;
-  double bid_quantity;
-  double ask_price;
-  double ask_quantity;
+  core::Price bid_price;
+  core::Qty bid_quantity;
+  core::Price ask_price;
+  core::Qty ask_quantity;
 };
 
 struct Kline {
   char interval[8];  // "1m"
   std::int64_t open_time;
   std::int64_t close_time;
-  double open;
-  double high;
-  double low;
-  double close;
-  double volume;
+  core::Price open;
+  core::Price high;
+  core::Price low;
+  core::Price close;
+  double volume;        // statistics, and a day's quote volume overflows Decimal
   double quote_volume;
   std::int64_t num_trades;
   std::uint8_t is_closed;
@@ -149,7 +160,7 @@ struct Kline {
 struct SegmentHeader {
   std::uint64_t magic;
   std::uint32_t version;
-  std::uint32_t reserved;
+  std::uint32_t price_decimals;  // kPriceDecimals
   std::uint64_t capacity;  // power of two
   // Bumped each time a writer attaches. A reader that sees it change knows
   // the writer restarted and its sequence numbers start over.
@@ -250,7 +261,8 @@ class Writer {
         void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, 0);
         if (p != MAP_FAILED) {
           const auto* h = static_cast<const SegmentHeader*>(p);
-          reuse = h->magic == kMagic && h->version == kVersion && h->capacity == capacity;
+          reuse = h->magic == kMagic && h->version == kVersion &&
+                h->price_decimals == kPriceDecimals && h->capacity == capacity;
           map_ = detail::Mapping(p, size);
         }
       }
@@ -281,6 +293,7 @@ class Writer {
       auto* h = header();
       h->magic = kMagic;
       h->version = kVersion;
+      h->price_decimals = kPriceDecimals;
       h->capacity = capacity;
       h->epoch.store(0, std::memory_order_relaxed);
       h->epoch_start.store(0, std::memory_order_relaxed);
@@ -448,11 +461,13 @@ class Reader {
     map_ = detail::Mapping(p, size);
 
     const auto* h = header();
-    if (h->magic != kMagic || h->version != kVersion ||
+    if (h->magic != kMagic || h->version != kVersion || h->price_decimals != kPriceDecimals ||
         sizeof(SegmentHeader) + h->capacity != size) {
       throw std::runtime_error(name_ + ": unsupported segment format (writer version " +
-                               std::to_string(h->version) + ", reader " +
-                               std::to_string(kVersion) + ")");
+                               std::to_string(h->version) + " with " +
+                               std::to_string(h->price_decimals) + " price decimals, reader " +
+                               std::to_string(kVersion) + " with " +
+                               std::to_string(kPriceDecimals) + ")");
     }
     capacity_ = h->capacity;
     mask_ = capacity_ - 1;

@@ -24,8 +24,8 @@ MarketDataEvent ticker_event(const std::string& exchange, const std::string& sym
     TickerData t;
     t.symbol = symbol;
     t.exchange = exchange;
-    t.best_bid_price = bid;
-    t.best_ask_price = ask;
+    t.best_bid_price = dec(bid);
+    t.best_ask_price = dec(ask);
     MarketDataEvent e;
     e.data_type = DataType::Ticker;
     e.event_type = "update";
@@ -78,8 +78,8 @@ TEST_F(ZmqPublisherTest, MessageIsTopicFrameThenJsonFrame) {
     auto doc = p.parse(parts[1]);
     ASSERT_FALSE(doc.error()) << parts[1];
     EXPECT_EQ(std::string_view(doc["symbol"].get_string().value()), "ETH_USDT_SPOT");
-    EXPECT_DOUBLE_EQ(double(doc["best_bid_price"]), 2000.5);
-    EXPECT_DOUBLE_EQ(double(doc["best_ask_price"]), 2000.6);
+    EXPECT_DOUBLE_EQ(dbl(double(doc["best_bid_price"])), dbl(2000.5));
+    EXPECT_DOUBLE_EQ(dbl(double(doc["best_ask_price"])), dbl(2000.6));
 }
 
 TEST_F(ZmqPublisherTest, EveryDataTypeHasItsOwnTopic) {
@@ -90,7 +90,7 @@ TEST_F(ZmqPublisherTest, EveryDataTypeHasItsOwnTopic) {
     depth.data_type = DataType::Depth;
     depth.exchange = "binance_spot";
     depth.symbol = "BTC_USDT_SPOT";
-    depth.data = OrderbookSnapshot{"BTC_USDT_SPOT", "binance_spot", {{1, 2}}, {{3, 4}}, 9, 0, 0};
+    depth.data = OrderbookSnapshot{"BTC_USDT_SPOT", "binance_spot", {{dec(1), dec(2)}}, {{dec(3), dec(4)}}, 9, 0, 0};
     auto parts = publish_until_received(depth);
     ASSERT_EQ(parts.size(), 2u);
     EXPECT_EQ(parts[0], "binance_spot.depth.BTC_USDT_SPOT");

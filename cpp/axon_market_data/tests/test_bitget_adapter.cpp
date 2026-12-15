@@ -115,10 +115,10 @@ TEST_F(BitgetTest, SnapshotThenIncrementsMaintainTheBook) {
     const auto& b = sink.last_book();
     EXPECT_EQ(b.sequence, 104);
     ASSERT_EQ(b.bids.size(), 1u);
-    EXPECT_DOUBLE_EQ(b.bids[0].price, 48474.7);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].price), dbl(48474.7));
     ASSERT_EQ(b.asks.size(), 2u);
-    EXPECT_DOUBLE_EQ(b.asks[0].price, 48474.85);
-    EXPECT_DOUBLE_EQ(b.asks[0].quantity, 5.0);
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].price), dbl(48474.85));
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].quantity), dbl(5.0));
 }
 
 TEST_F(BitgetTest, IncrementBeforeTheFirstSnapshotIsIgnored) {
@@ -151,7 +151,7 @@ TEST_F(BitgetTest, SequenceGapDropsTheBookAndCountsAResync) {
     EXPECT_EQ(sink.size(), 1u);
     A::feed(*a, books("books50", "BTCUSDT", "snapshot", R"([["10","4"]])", "[]", 130, 0));
     ASSERT_EQ(sink.size(), 2u);
-    EXPECT_DOUBLE_EQ(sink.last_book().bids[0].quantity, 4.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[0].quantity), dbl(4.0));
 }
 
 // books5 is a full snapshot every push: each replaces the whole book.
@@ -162,9 +162,9 @@ TEST_F(BitgetTest, SnapshotOnlyTopicReplacesTheBookEachPush) {
     ASSERT_EQ(sink.size(), 2u);
     const auto& b = sink.last_book();
     ASSERT_EQ(b.bids.size(), 1u);
-    EXPECT_DOUBLE_EQ(b.bids[0].quantity, 2.0);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].quantity), dbl(2.0));
     ASSERT_EQ(b.asks.size(), 1u);
-    EXPECT_DOUBLE_EQ(b.asks[0].price, 12.0);
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].price), dbl(12.0));
 }
 
 TEST_F(BitgetTest, PublishedDepthIsCapped) {

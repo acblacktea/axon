@@ -6,6 +6,8 @@
 #include <string>
 #include <string_view>
 
+#include "axon/core/decimal.h"
+
 namespace axon::market_data {
 
 // Exchanges send prices, sizes and often timestamps as JSON strings.
@@ -19,6 +21,14 @@ inline double parse_double(std::string_view s) {
     if (ec != std::errc{} || end == s.data())
         throw std::invalid_argument("not a number: \"" + std::string(s) + '"');
     return v;
+}
+
+// Exchange decimal text -> fixed-point, exactly. Out of range (|v| > 9.22e9)
+// or malformed throws: a clamped price would be worse than a dropped message.
+inline axon::core::Price parse_price(std::string_view s) {
+    const auto d = axon::core::Price::from_string(s);
+    if (!d) throw std::invalid_argument("not a decimal in range: \"" + std::string(s) + '"');
+    return *d;
 }
 
 inline std::int64_t parse_int64(std::string_view s) {

@@ -196,8 +196,8 @@ void HyperliquidAdapter::handle_l2_book(simdjson::ondemand::value data) {
         for (auto level : side_levels.get_array().value()) {
             if (out.size() >= depth_levels_) break;
             auto lvl = level.get_object().value();
-            double px = parse_double(lvl["px"].get_string().value());
-            double sz = parse_double(lvl["sz"].get_string().value());
+            Price px = parse_price(lvl["px"].get_string().value());
+            Qty sz = parse_price(lvl["sz"].get_string().value());
             out.push_back({px, sz});
         }
         if (++side == 2) break;
@@ -228,8 +228,8 @@ void HyperliquidAdapter::handle_bbo(simdjson::ondemand::value data) {
     for (auto level : obj["bbo"].get_array()) {
         if (!level.is_null()) {
             auto lvl = level.get_object().value();
-            double px = parse_double(lvl["px"].get_string().value());
-            double sz = parse_double(lvl["sz"].get_string().value());
+            Price px = parse_price(lvl["px"].get_string().value());
+            Qty sz = parse_price(lvl["sz"].get_string().value());
             if (side == 0) { tick.best_bid_price = px; tick.best_bid_qty = sz; }
             else           { tick.best_ask_price = px; tick.best_ask_qty = sz; }
         }
@@ -259,10 +259,10 @@ void HyperliquidAdapter::handle_candle(simdjson::ondemand::value data) {
     kline.interval     = std::string(obj["i"].get_string().value());
     kline.open_time    = open_time;
     kline.close_time   = close_time;
-    kline.open         = parse_double(obj["o"].get_string().value());
-    kline.close        = parse_double(obj["c"].get_string().value());
-    kline.high         = parse_double(obj["h"].get_string().value());
-    kline.low          = parse_double(obj["l"].get_string().value());
+    kline.open         = parse_price(obj["o"].get_string().value());
+    kline.close        = parse_price(obj["c"].get_string().value());
+    kline.high         = parse_price(obj["h"].get_string().value());
+    kline.low          = parse_price(obj["l"].get_string().value());
     kline.volume       = parse_double(obj["v"].get_string().value());
     kline.quote_volume = 0.0; // not provided by Hyperliquid
     kline.num_trades   = obj["n"].get_int64().value();

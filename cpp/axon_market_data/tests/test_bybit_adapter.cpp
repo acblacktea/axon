@@ -85,9 +85,9 @@ TEST_F(BybitTest, SnapshotThenDeltasMaintainTheBook) {
     const auto& b = sink.last_book();
     EXPECT_EQ(b.sequence, 11);
     ASSERT_EQ(b.bids.size(), 1u);
-    EXPECT_DOUBLE_EQ(b.bids[0].price, 2000.0);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].price), dbl(2000.0));
     ASSERT_EQ(b.asks.size(), 2u);
-    EXPECT_DOUBLE_EQ(b.asks[0].price, 2000.15);
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].price), dbl(2000.15));
 }
 
 TEST_F(BybitTest, SnapshotReplacesTheWholeBook) {
@@ -95,7 +95,7 @@ TEST_F(BybitTest, SnapshotReplacesTheWholeBook) {
     A::feed(*a, orderbook("orderbook.1000.ETHUSDT", "snapshot", R"([["1","1"],["2","1"]])", "[]", 1));
     A::feed(*a, orderbook("orderbook.1000.ETHUSDT", "snapshot", R"([["3","1"]])", "[]", 50));
     ASSERT_EQ(sink.last_book().bids.size(), 1u);
-    EXPECT_DOUBLE_EQ(sink.last_book().bids[0].price, 3.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[0].price), dbl(3.0));
 }
 
 TEST_F(BybitTest, DeltaBeforeTheFirstSnapshotIsIgnored) {
@@ -120,7 +120,7 @@ TEST_F(BybitTest, StreamRestartDropsTheBookUntilTheNextSnapshot) {
 
     A::feed(*a, orderbook("orderbook.1000.ETHUSDT", "snapshot", R"([["4","1"]])", "[]", 1));
     EXPECT_EQ(sink.size(), 2u);
-    EXPECT_DOUBLE_EQ(sink.last_book().bids[0].price, 4.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[0].price), dbl(4.0));
 }
 
 TEST_F(BybitTest, PublishedDepthIsCapped) {
@@ -164,10 +164,10 @@ TEST_F(BybitTest, LevelOneBookIsPublishedAsATicker) {
     EXPECT_EQ(sink.last().data_type, DataType::Ticker);
     EXPECT_EQ(sink.last().symbol, "ETH_USDT_PERP");
     const auto& t = sink.ticker(0);
-    EXPECT_DOUBLE_EQ(t.best_bid_price, 2000.1);
-    EXPECT_DOUBLE_EQ(t.best_bid_qty, 1.5);
-    EXPECT_DOUBLE_EQ(t.best_ask_price, 2000.2);
-    EXPECT_DOUBLE_EQ(t.best_ask_qty, 2.5);
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_price), dbl(2000.1));
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_qty), dbl(1.5));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_price), dbl(2000.2));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_qty), dbl(2.5));
 }
 
 // A delta omits the side that did not change; the last known value of that
@@ -180,18 +180,18 @@ TEST_F(BybitTest, TickerDeltaCarriesTheUnchangedSideForward) {
 
     ASSERT_EQ(sink.size(), 2u);
     const auto& t = sink.ticker(1);
-    EXPECT_DOUBLE_EQ(t.best_bid_price, 2000.1);
-    EXPECT_DOUBLE_EQ(t.best_bid_qty, 1.5);
-    EXPECT_DOUBLE_EQ(t.best_ask_price, 2000.3);
-    EXPECT_DOUBLE_EQ(t.best_ask_qty, 9);
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_price), dbl(2000.1));
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_qty), dbl(1.5));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_price), dbl(2000.3));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_qty), dbl(9));
 }
 
 TEST_F(BybitTest, TickerSnapshotResetsBothSides) {
     auto a = make(MarketType::UsdtFutures, {}, {"ETH_USDT_PERP"});
     A::feed(*a, orderbook("orderbook.1.ETHUSDT", "snapshot", R"([["1","1"]])", R"([["2","1"]])", 1));
     A::feed(*a, orderbook("orderbook.1.ETHUSDT", "snapshot", R"([["3","1"]])", "[]", 2));
-    EXPECT_DOUBLE_EQ(sink.ticker(1).best_bid_price, 3.0);
-    EXPECT_DOUBLE_EQ(sink.ticker(1).best_ask_price, 0.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.ticker(1).best_bid_price), dbl(3.0));
+    EXPECT_DOUBLE_EQ(dbl(sink.ticker(1).best_ask_price), dbl(0.0));
 }
 
 // ===========================================================================
@@ -212,12 +212,12 @@ TEST_F(BybitTest, KlineMapsEveryField) {
     EXPECT_EQ(k.interval, "1m");
     EXPECT_EQ(k.open_time, 1700000000000);
     EXPECT_EQ(k.close_time, 1700000059999);
-    EXPECT_DOUBLE_EQ(k.open, 2000);
-    EXPECT_DOUBLE_EQ(k.close, 2005);
-    EXPECT_DOUBLE_EQ(k.high, 2010);
-    EXPECT_DOUBLE_EQ(k.low, 1990);
-    EXPECT_DOUBLE_EQ(k.volume, 100);
-    EXPECT_DOUBLE_EQ(k.quote_volume, 200500);
+    EXPECT_DOUBLE_EQ(dbl(k.open), dbl(2000));
+    EXPECT_DOUBLE_EQ(dbl(k.close), dbl(2005));
+    EXPECT_DOUBLE_EQ(dbl(k.high), dbl(2010));
+    EXPECT_DOUBLE_EQ(dbl(k.low), dbl(1990));
+    EXPECT_DOUBLE_EQ(dbl(k.volume), dbl(100));
+    EXPECT_DOUBLE_EQ(dbl(k.quote_volume), dbl(200500));
     EXPECT_EQ(k.num_trades, 0);  // not published by Bybit
     EXPECT_TRUE(k.is_closed);
     EXPECT_EQ(k.timestamp, 1700000059999);

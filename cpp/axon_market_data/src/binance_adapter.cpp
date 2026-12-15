@@ -314,17 +314,17 @@ void BinanceAdapter::handle_depth_update(simdjson::ondemand::document& doc,
     for (auto arr : doc["b"].get_array()) {
         auto a  = arr.get_array().value();
         auto it = a.begin();
-        double price = parse_double((*it).get_string().value());
+        Price price = parse_price((*it).get_string().value());
         ++it;
-        double qty   = parse_double((*it).get_string().value());
+        Qty qty   = parse_price((*it).get_string().value());
         ob.apply_bid(price, qty);
     }
     for (auto arr : doc["a"].get_array()) {
         auto a  = arr.get_array().value();
         auto it = a.begin();
-        double price = parse_double((*it).get_string().value());
+        Price price = parse_price((*it).get_string().value());
         ++it;
-        double qty   = parse_double((*it).get_string().value());
+        Qty qty   = parse_price((*it).get_string().value());
         ob.apply_ask(price, qty);
     }
 
@@ -359,10 +359,10 @@ void BinanceAdapter::handle_book_ticker(simdjson::ondemand::document& doc) {
     TickerData tick;
     tick.symbol          = to_unified_symbol(symbol);
     tick.exchange        = exchange_name_;
-    tick.best_bid_price  = parse_double(doc["b"].get_string().value());
-    tick.best_bid_qty    = parse_double(doc["B"].get_string().value());
-    tick.best_ask_price  = parse_double(doc["a"].get_string().value());
-    tick.best_ask_qty    = parse_double(doc["A"].get_string().value());
+    tick.best_bid_price  = parse_price(doc["b"].get_string().value());
+    tick.best_bid_qty    = parse_price(doc["B"].get_string().value());
+    tick.best_ask_price  = parse_price(doc["a"].get_string().value());
+    tick.best_ask_qty    = parse_price(doc["A"].get_string().value());
     tick.timestamp       = now_ms();
     tick.local_timestamp = tick.timestamp;
 
@@ -386,10 +386,10 @@ void BinanceAdapter::handle_kline(simdjson::ondemand::document& doc) {
     kline.interval        = std::string(k["i"].get_string().value());
     kline.open_time       = k["t"].get_int64().value();
     kline.close_time      = k["T"].get_int64().value();
-    kline.open            = parse_double(k["o"].get_string().value());
-    kline.close           = parse_double(k["c"].get_string().value());
-    kline.high            = parse_double(k["h"].get_string().value());
-    kline.low             = parse_double(k["l"].get_string().value());
+    kline.open            = parse_price(k["o"].get_string().value());
+    kline.close           = parse_price(k["c"].get_string().value());
+    kline.high            = parse_price(k["h"].get_string().value());
+    kline.low             = parse_price(k["l"].get_string().value());
     kline.volume          = parse_double(k["v"].get_string().value());
     kline.quote_volume    = parse_double(k["q"].get_string().value());
     kline.num_trades      = k["n"].get_int64().value();
@@ -468,17 +468,17 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
         for (auto bid : doc["bids"].get_array()) {
             auto arr = bid.get_array().value();
             auto it  = arr.begin();
-            double price = parse_double((*it).get_string().value());
+            Price price = parse_price((*it).get_string().value());
             ++it;
-            double qty   = parse_double((*it).get_string().value());
+            Qty qty   = parse_price((*it).get_string().value());
             ob.apply_bid(price, qty);
         }
         for (auto ask : doc["asks"].get_array()) {
             auto arr = ask.get_array().value();
             auto it  = arr.begin();
-            double price = parse_double((*it).get_string().value());
+            Price price = parse_price((*it).get_string().value());
             ++it;
-            double qty   = parse_double((*it).get_string().value());
+            Qty qty   = parse_price((*it).get_string().value());
             ob.apply_ask(price, qty);
         }
 
@@ -557,17 +557,17 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
                 for (auto arr : buf_doc["b"].get_array()) {
                     auto a = arr.get_array().value();
                     auto it = a.begin();
-                    double price = parse_double((*it).get_string().value());
+                    Price price = parse_price((*it).get_string().value());
                     ++it;
-                    double qty   = parse_double((*it).get_string().value());
+                    Qty qty   = parse_price((*it).get_string().value());
                     local_ob.apply_bid(price, qty);
                 }
                 for (auto arr : buf_doc["a"].get_array()) {
                     auto a = arr.get_array().value();
                     auto it = a.begin();
-                    double price = parse_double((*it).get_string().value());
+                    Price price = parse_price((*it).get_string().value());
                     ++it;
-                    double qty   = parse_double((*it).get_string().value());
+                    Qty qty   = parse_price((*it).get_string().value());
                     local_ob.apply_ask(price, qty);
                 }
                 local_ob.sequence = final_id;

@@ -1,14 +1,16 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <map>
 #include <optional>
 #include <string>
 #include <variant>
 #include <vector>
 
 #include <glaze/glaze.hpp>
+
+#include "axon/core/decimal.h"
 
 namespace axon::market_data {
 
@@ -62,9 +64,18 @@ inline MarketType parse_market_type(std::string_view s) {
 // Price level
 // ---------------------------------------------------------------------------
 
+// Prices and book quantities are fixed-point (core::Decimal, 9 decimals),
+// parsed straight from the exchange's decimal text: exact, no binary rounding,
+// and the same type the engine trades in. Range is +/- 9.22e9, enough for every
+// price and for perp book sizes; a value past it is a parse error, never a
+// silently clamped number. Kline volumes stay double -- they are statistics, and
+// a day's quote volume overflows the range.
+using Price = axon::core::Price;
+using Qty   = axon::core::Qty;
+
 struct PriceLevel {
-    double price    = 0.0;
-    double quantity = 0.0;
+    Price price;
+    Qty   quantity;
 };
 
 // ---------------------------------------------------------------------------
@@ -73,43 +84,119 @@ struct PriceLevel {
 
 struct OrderbookSnapshot;
 
-struct BookLevel {
-    double      quantity = 0.0;
-    // The exchange's own "<price>:<quantity>" text, kept verbatim. Only
-    // populated by adapters that must reproduce it byte-for-byte (OKX's CRC32
-    // checksum); empty everywhere else.
-    std::string raw;
+// One side of a local book: a flat array kept sorted with the BEST level at
+// the back (bids ascending, asks descending). Nearly every change lands within
+// a few levels of the touch, so inserts and erases there move only the tail
+// of the array, and books are trimmed to a small window, so the whole side is
+// a few cache lines -- no per-level allocation, no pointer chasing as in a
+// std::map. Index 0 of at()/raw_at() is the best level.
+template <bool IsBid>
+class BookSide {
+public:
+    size_t size() const { return lv_.size(); }
+    bool   empty() const { return lv_.empty(); }
+
+    // i-th best level, 0 = best.
+    const PriceLevel&  at(size_t i) const { return lv_[lv_.size() - 1 - i]; }
+    // The exchange's own "<price>:<quantity>" text for the i-th best level.
+    // Only kept once some level arrived with it (OKX's checksum); empty
+    // everywhere else.
+    const std::string& raw_at(size_t i) const {
+        static const std::string kNone;
+        return track_raw_ ? raw_[raw_.size() - 1 - i] : kNone;
+    }
+
+    // Zero quantity removes the level.
+    void set(Price price, Qty quantity, std::string raw = {}) {
+        if (!raw.empty() && !track_raw_) {
+            track_raw_ = true;
+            raw_.resize(lv_.size());
+        }
+        const size_t i = upper(price);  // first slot holding a better price
+        if (i > 0 && lv_[i - 1].price == price) {
+            if (quantity.is_zero()) {
+                lv_.erase(lv_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+                if (track_raw_) raw_.erase(raw_.begin() + static_cast<std::ptrdiff_t>(i - 1));
+            } else {
+                lv_[i - 1].quantity = quantity;
+                if (track_raw_) raw_[i - 1] = std::move(raw);
+            }
+        } else if (!quantity.is_zero()) {
+            lv_.insert(lv_.begin() + static_cast<std::ptrdiff_t>(i), PriceLevel{price, quantity});
+            if (track_raw_) raw_.insert(raw_.begin() + static_cast<std::ptrdiff_t>(i), std::move(raw));
+        }
+    }
+
+    // Keep the best `keep` levels: the worst ones sit at the front.
+    void trim(size_t keep) {
+        if (lv_.size() <= keep) return;
+        const auto drop = static_cast<std::ptrdiff_t>(lv_.size() - keep);
+        lv_.erase(lv_.begin(), lv_.begin() + drop);
+        if (track_raw_) raw_.erase(raw_.begin(), raw_.begin() + drop);
+    }
+
+    void clear() {
+        lv_.clear();
+        raw_.clear();
+        track_raw_ = false;
+    }
+
+    std::vector<PriceLevel> top(size_t n) const {
+        std::vector<PriceLevel> out;
+        const size_t k = n < lv_.size() ? n : lv_.size();
+        out.reserve(k);
+        for (size_t i = 0; i < k; ++i) out.push_back(at(i));
+        return out;
+    }
+
+private:
+    static bool better(Price a, Price b) { return IsBid ? a > b : a < b; }
+
+    // Index of the first level strictly better than `price`. Scan the few
+    // levels at the touch linearly (where nearly all updates land), and fall
+    // back to binary search for deep ones.
+    size_t upper(Price price) const {
+        size_t i = lv_.size();
+        for (int step = 0; step < 8 && i > 0; ++step, --i)
+            if (!better(lv_[i - 1].price, price)) return i;
+        if (i == 0) return 0;
+        auto it = std::partition_point(lv_.begin(), lv_.begin() + static_cast<std::ptrdiff_t>(i),
+                                       [price](const PriceLevel& l) { return !better(l.price, price); });
+        return static_cast<size_t>(it - lv_.begin());
+    }
+
+    std::vector<PriceLevel>  lv_;
+    std::vector<std::string> raw_;  // parallel to lv_ while track_raw_
+    bool                     track_raw_ = false;
 };
 
 struct Orderbook {
     std::string symbol;   // unified symbol
     std::string exchange;
-    std::map<double, BookLevel, std::greater<>> bids; // descending
-    std::map<double, BookLevel>                 asks; // ascending
+    BookSide<true>  bids;
+    BookSide<false> asks;
     int64_t sequence        = 0;
     int64_t timestamp       = 0;
     int64_t local_timestamp = 0;
 
     // A zero quantity removes the level, which is how every supported exchange
     // encodes a deletion.
-    void apply_bid(double price, double quantity, std::string raw = {}) {
-        if (quantity == 0.0) bids.erase(price);
-        else                 bids[price] = BookLevel{quantity, std::move(raw)};
+    void apply_bid(Price price, Qty quantity, std::string raw = {}) {
+        bids.set(price, quantity, std::move(raw));
     }
 
-    void apply_ask(double price, double quantity, std::string raw = {}) {
-        if (quantity == 0.0) asks.erase(price);
-        else                 asks[price] = BookLevel{quantity, std::move(raw)};
+    void apply_ask(Price price, Qty quantity, std::string raw = {}) {
+        asks.set(price, quantity, std::move(raw));
     }
 
     // Drop everything past the first `keep` levels on each side. Deep levels
     // are not trustworthy anyway (the initial snapshot only covered a window,
     // so a level out there that never changed is simply missing), and a full-
-    // depth diff stream would otherwise grow the maps for as long as the
-    // process runs, making every lookup slower.
+    // depth diff stream would otherwise grow the book for as long as the
+    // process runs.
     void trim(size_t keep) {
-        while (bids.size() > keep) bids.erase(std::prev(bids.end()));
-        while (asks.size() > keep) asks.erase(std::prev(asks.end()));
+        bids.trim(keep);
+        asks.trim(keep);
     }
 
     void clear() {
@@ -123,47 +210,30 @@ struct Orderbook {
 
     std::optional<PriceLevel> best_bid() const {
         if (bids.empty()) return std::nullopt;
-        auto it = bids.begin();
-        return PriceLevel{it->first, it->second.quantity};
+        return bids.at(0);
     }
 
     std::optional<PriceLevel> best_ask() const {
         if (asks.empty()) return std::nullopt;
-        auto it = asks.begin();
-        return PriceLevel{it->first, it->second.quantity};
+        return asks.at(0);
     }
 
     std::optional<double> mid_price() const {
         auto bb = best_bid();
         auto ba = best_ask();
-        if (bb && ba) return (bb->price + ba->price) / 2.0;
+        if (bb && ba) return (bb->price.to_double() + ba->price.to_double()) / 2.0;
         return std::nullopt;
     }
 
     std::optional<double> spread() const {
         auto bb = best_bid();
         auto ba = best_ask();
-        if (bb && ba) return ba->price - bb->price;
+        if (bb && ba) return (ba->price - bb->price).to_double();
         return std::nullopt;
     }
 
-    std::vector<PriceLevel> top_bids(size_t n) const {
-        std::vector<PriceLevel> out;
-        out.reserve(n);
-        size_t i = 0;
-        for (auto it = bids.begin(); it != bids.end() && i < n; ++it, ++i)
-            out.push_back({it->first, it->second.quantity});
-        return out;
-    }
-
-    std::vector<PriceLevel> top_asks(size_t n) const {
-        std::vector<PriceLevel> out;
-        out.reserve(n);
-        size_t i = 0;
-        for (auto it = asks.begin(); it != asks.end() && i < n; ++it, ++i)
-            out.push_back({it->first, it->second.quantity});
-        return out;
-    }
+    std::vector<PriceLevel> top_bids(size_t n) const { return bids.top(n); }
+    std::vector<PriceLevel> top_asks(size_t n) const { return asks.top(n); }
 
     // The top-N view every adapter publishes.
     OrderbookSnapshot snapshot(size_t depth) const;
@@ -209,10 +279,10 @@ inline OrderbookSnapshot Orderbook::snapshot(size_t depth) const {
 struct TickerData {
     std::string symbol;
     std::string exchange;
-    double      best_bid_price = 0.0;
-    double      best_bid_qty   = 0.0;
-    double      best_ask_price = 0.0;
-    double      best_ask_qty   = 0.0;
+    Price       best_bid_price;
+    Qty         best_bid_qty;
+    Price       best_ask_price;
+    Qty         best_ask_qty;
     int64_t     timestamp       = 0;
     int64_t     local_timestamp = 0;
 };
@@ -227,10 +297,10 @@ struct KlineData {
     std::string interval;
     int64_t     open_time    = 0;
     int64_t     close_time   = 0;
-    double      open         = 0.0;
-    double      high         = 0.0;
-    double      low          = 0.0;
-    double      close        = 0.0;
+    Price       open;
+    Price       high;
+    Price       low;
+    Price       close;
     double      volume       = 0.0;
     double      quote_volume = 0.0;
     int64_t     num_trades   = 0;
@@ -284,6 +354,18 @@ inline int64_t venue_timestamp(const EventData& data) {
 // ---------------------------------------------------------------------------
 
 } // namespace axon::market_data
+
+// Decimal goes out as a plain JSON number in exact decimal text ("97123.45"),
+// so ZMQ subscribers see the same shape they did when these were doubles.
+template <>
+struct glz::to<glz::JSON, axon::core::Price> {
+    template <auto Opts>
+    static void op(const axon::core::Price& v, glz::is_context auto&&, auto&& b, auto& ix) {
+        char buf[axon::core::Price::kMaxChars];
+        const size_t n = v.write(buf, sizeof buf);
+        glz::dump(std::string_view(buf, n), b, ix);
+    }
+};
 
 template <>
 struct glz::meta<axon::market_data::PriceLevel> {

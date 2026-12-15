@@ -57,23 +57,23 @@ void print(const shm::RecordView& v, std::uint64_t n, double latency_us) {
         case shm::RecordType::kDepth: {
             std::printf("  seq: %lld  asks: ", static_cast<long long>(v.event().book_sequence));
             for (std::size_t i = 0; i < std::min<std::size_t>(5, v.asks().size()); ++i)
-                std::printf("%gx%g  ", v.asks()[i].price, v.asks()[i].quantity);
+                std::printf("%sx%s  ", v.asks()[i].price.to_string().c_str(), v.asks()[i].quantity.to_string().c_str());
             std::printf("\n  bids: ");
             for (std::size_t i = 0; i < std::min<std::size_t>(5, v.bids().size()); ++i)
-                std::printf("%gx%g  ", v.bids()[i].price, v.bids()[i].quantity);
+                std::printf("%sx%s  ", v.bids()[i].price.to_string().c_str(), v.bids()[i].quantity.to_string().c_str());
             std::printf("\n");
             break;
         }
         case shm::RecordType::kTicker: {
             const auto& t = v.ticker();
-            std::printf("  bid=%g  ask=%g  spread=%g\n", t.bid_price, t.ask_price,
-                        t.ask_price - t.bid_price);
+            std::printf("  bid=%s  ask=%s  spread=%s\n", t.bid_price.to_string().c_str(),
+                        t.ask_price.to_string().c_str(), (t.ask_price - t.bid_price).to_string().c_str());
             break;
         }
         case shm::RecordType::kKline: {
             const auto& k = v.kline();
-            std::printf("  %s  O=%g H=%g L=%g C=%g  vol=%g%s\n", k.interval, k.open, k.high, k.low,
-                        k.close, k.volume, k.is_closed ? " [CLOSED]" : "");
+            std::printf("  %s  O=%s H=%s L=%s C=%s  vol=%g%s\n", k.interval, k.open.to_string().c_str(),
+                        k.high.to_string().c_str(), k.low.to_string().c_str(), k.close.to_string().c_str(), k.volume, k.is_closed ? " [CLOSED]" : "");
             break;
         }
         default:

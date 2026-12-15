@@ -215,21 +215,21 @@ void BybitAdapter::handle_orderbook(simdjson::ondemand::document& doc,
     if (!has_field(data)) return;
     auto obj = data.value();
 
-    std::vector<std::pair<double, double>> bid_updates, ask_updates;
+    std::vector<std::pair<Price, Qty>> bid_updates, ask_updates;
     for (auto level : obj["b"].get_array().value()) {
         auto arr = level.get_array().value();
         auto it  = arr.begin();
-        double price = parse_double((*it).get_string().value());
+        Price price = parse_price((*it).get_string().value());
         ++it;
-        double qty   = parse_double((*it).get_string().value());
+        Qty qty   = parse_price((*it).get_string().value());
         bid_updates.emplace_back(price, qty);
     }
     for (auto level : obj["a"].get_array().value()) {
         auto arr = level.get_array().value();
         auto it  = arr.begin();
-        double price = parse_double((*it).get_string().value());
+        Price price = parse_price((*it).get_string().value());
         ++it;
-        double qty   = parse_double((*it).get_string().value());
+        Qty qty   = parse_price((*it).get_string().value());
         ask_updates.emplace_back(price, qty);
     }
 
@@ -311,10 +311,10 @@ void BybitAdapter::handle_kline(simdjson::ondemand::document& doc,
         kline.interval   = "1m";
         kline.open_time  = obj["start"].get_int64().value();
         kline.close_time = obj["end"].get_int64().value();
-        kline.open       = parse_double(obj["open"].get_string().value());
-        kline.high       = parse_double(obj["high"].get_string().value());
-        kline.low        = parse_double(obj["low"].get_string().value());
-        kline.close      = parse_double(obj["close"].get_string().value());
+        kline.open       = parse_price(obj["open"].get_string().value());
+        kline.high       = parse_price(obj["high"].get_string().value());
+        kline.low        = parse_price(obj["low"].get_string().value());
+        kline.close      = parse_price(obj["close"].get_string().value());
         kline.volume     = parse_double(obj["volume"].get_string().value());
         kline.quote_volume = parse_double(obj["turnover"].get_string().value());
         kline.num_trades   = 0; // not provided by Bybit

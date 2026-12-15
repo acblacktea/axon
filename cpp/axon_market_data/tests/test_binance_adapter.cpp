@@ -167,10 +167,10 @@ TEST_F(BinanceTest, BookTickerBecomesATickerEvent) {
     EXPECT_EQ(e.symbol, "BNB_USDT_SPOT");
     const auto& t = sink.ticker(0);
     EXPECT_EQ(t.symbol, "BNB_USDT_SPOT");
-    EXPECT_DOUBLE_EQ(t.best_bid_price, 25.3519);
-    EXPECT_DOUBLE_EQ(t.best_bid_qty, 31.21);
-    EXPECT_DOUBLE_EQ(t.best_ask_price, 25.3652);
-    EXPECT_DOUBLE_EQ(t.best_ask_qty, 40.66);
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_price), dbl(25.3519));
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_qty), dbl(31.21));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_price), dbl(25.3652));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_qty), dbl(40.66));
 }
 
 // Spot bookTicker carries no venue time, so its age cannot be measured. It
@@ -203,12 +203,12 @@ TEST_F(BinanceTest, KlineMapsEveryField) {
     EXPECT_EQ(k.interval, "1m");
     EXPECT_EQ(k.open_time, 1672515780000);
     EXPECT_EQ(k.close_time, 1672515839999);
-    EXPECT_DOUBLE_EQ(k.open, 0.001);
-    EXPECT_DOUBLE_EQ(k.close, 0.002);
-    EXPECT_DOUBLE_EQ(k.high, 0.0025);
-    EXPECT_DOUBLE_EQ(k.low, 0.0015);
-    EXPECT_DOUBLE_EQ(k.volume, 1000);
-    EXPECT_DOUBLE_EQ(k.quote_volume, 1.0);
+    EXPECT_DOUBLE_EQ(dbl(k.open), dbl(0.001));
+    EXPECT_DOUBLE_EQ(dbl(k.close), dbl(0.002));
+    EXPECT_DOUBLE_EQ(dbl(k.high), dbl(0.0025));
+    EXPECT_DOUBLE_EQ(dbl(k.low), dbl(0.0015));
+    EXPECT_DOUBLE_EQ(dbl(k.volume), dbl(1000));
+    EXPECT_DOUBLE_EQ(dbl(k.quote_volume), dbl(1.0));
     EXPECT_EQ(k.num_trades, 100);
     EXPECT_FALSE(k.is_closed);
     EXPECT_EQ(k.timestamp, 1672515782136);
@@ -253,6 +253,20 @@ TEST_F(BinanceTest, MalformedJsonIsCountedAsAParseError) {
     A::feed(*a, R"({"u":1,"s":"ETHUSDT","b":"1")");  // truncated mid-object
     EXPECT_EQ(sink.size(), 0u);
     EXPECT_EQ(metric("axon_mds_parse_error_total", {{"exchange", "binance_spot"}}), 2.0);
+}
+
+// Prices are fixed-point with a +/- 9.22e9 range. A size past it must drop the
+// message as a parse error, never publish a clamped number.
+TEST_F(BinanceTest, QuantityOutOfDecimalRangeIsAParseErrorNotAClampedValue) {
+    auto a = make(MarketType::Spot, {}, {"ETH_USDT_SPOT"});
+    A::feed(*a, R"({"u":1,"s":"ETHUSDT","b":"2000.5","B":"50000000000","a":"2001","A":"1"})");
+    EXPECT_EQ(sink.size(), 0u);
+    EXPECT_EQ(metric("axon_mds_parse_error_total", {{"exchange", "binance_spot"}}), 1.0);
+
+    A::feed(*a, R"({"u":2,"s":"ETHUSDT","b":"2000.5","B":"1.25","a":"2001","A":"1"})");
+    ASSERT_EQ(sink.size(), 1u);
+    EXPECT_EQ(sink.ticker(0).best_bid_price.to_string(), "2000.5");  // the exchange's text, exactly
+    EXPECT_EQ(sink.ticker(0).best_bid_qty.to_string(), "1.25");
 }
 
 // A venue sending a symbol we never asked for is counted per exchange, not
@@ -301,10 +315,10 @@ TEST_F(BinanceTest, SpotSnapshotWithNoBufferedDiffsPublishesTheSnapshot) {
     EXPECT_EQ(b.sequence, 100);
     ASSERT_EQ(b.bids.size(), 2u);
     ASSERT_EQ(b.asks.size(), 2u);
-    EXPECT_DOUBLE_EQ(b.bids[0].price, 2000.0);  // best bid first
-    EXPECT_DOUBLE_EQ(b.bids[1].price, 1999.0);
-    EXPECT_DOUBLE_EQ(b.asks[0].price, 2001.0);  // best ask first
-    EXPECT_DOUBLE_EQ(b.asks[1].price, 2002.0);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].price), dbl(2000.0));  // best bid first
+    EXPECT_DOUBLE_EQ(dbl(b.bids[1].price), dbl(1999.0));
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].price), dbl(2001.0));  // best ask first
+    EXPECT_DOUBLE_EQ(dbl(b.asks[1].price), dbl(2002.0));
     EXPECT_FALSE(A::syncing(*a, "ETHUSDT"));
     EXPECT_EQ(metric("axon_mds_rest_snapshot_duration_seconds_count",
                      {{"exchange", "binance_spot"}}), 1.0);
@@ -328,7 +342,7 @@ TEST_F(BinanceTest, SpotDiffsArrivingDuringTheSnapshotAreReplayedInOrder) {
     EXPECT_EQ(sink.last().event_type, "snapshot");
     EXPECT_EQ(b.sequence, 104);
     ASSERT_EQ(b.bids.size(), 1u);  // the stale 1990 diff was not applied
-    EXPECT_DOUBLE_EQ(b.bids[0].quantity, 5.0);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].quantity), dbl(5.0));
     EXPECT_TRUE(b.asks.empty());
 
     // And the live stream chains on from the replayed tail.
@@ -432,9 +446,9 @@ TEST_F(BinanceTest, SpotContiguousDiffsUpdateTheBook) {
     const auto& b = sink.last_book();
     EXPECT_EQ(sink.last().event_type, "update");
     ASSERT_EQ(b.bids.size(), 2u);
-    EXPECT_DOUBLE_EQ(b.bids[0].price, 2000.5);  // new best bid
-    EXPECT_DOUBLE_EQ(b.bids[1].price, 1999.0);  // 2000.00 removed by qty 0
-    EXPECT_DOUBLE_EQ(b.asks[0].quantity, 7.0);  // replaced, not added
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].price), dbl(2000.5));  // new best bid
+    EXPECT_DOUBLE_EQ(dbl(b.bids[1].price), dbl(1999.0));  // 2000.00 removed by qty 0
+    EXPECT_DOUBLE_EQ(dbl(b.asks[0].quantity), dbl(7.0));  // replaced, not added
 }
 
 TEST_F(BinanceTest, PublishedDepthIsCappedAtDepthLevels) {
@@ -443,7 +457,7 @@ TEST_F(BinanceTest, PublishedDepthIsCappedAtDepthLevels) {
          R"([["6","1"],["7","1"],["8","1"]])");
     EXPECT_EQ(sink.last_book().bids.size(), 2u);
     EXPECT_EQ(sink.last_book().asks.size(), 2u);
-    EXPECT_DOUBLE_EQ(sink.last_book().bids[1].price, 4.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[1].price), dbl(4.0));
 }
 
 namespace {
@@ -468,7 +482,7 @@ TEST_F(BinanceTest, SweepPastTheKeptLevelsReseedsTheBook) {
 
     A::feed(*a, depth_update("ETHUSDT", 105, 106, ladder(1000, 45, -1, true), "[]", 104));
     EXPECT_EQ(sink.last_book().bids.size(), 5u);  // still published, top intact
-    EXPECT_DOUBLE_EQ(sink.last_book().bids.front().price, 955.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids.front().price), dbl(955.0));
 
     // ...and re-seeded: the fresh snapshot is full again.
     rest->bodies.push_back(snapshot_body(110, ladder(955, 60, -1), ladder(1001, 60, 1)));
@@ -508,7 +522,7 @@ TEST_F(BinanceTest, FuturesReplayJoinsOnTheSnapshotIdAndChainsOnPu) {
     EXPECT_EQ(sink.last().exchange, "binance_usdt_futures");
     EXPECT_EQ(sink.last().symbol, "ETH_USDT_PERP");
     EXPECT_EQ(sink.last_book().sequence, 105);
-    EXPECT_DOUBLE_EQ(sink.last_book().bids[0].quantity, 3.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[0].quantity), dbl(3.0));
     ASSERT_EQ(sink.last_book().asks.size(), 1u);
 
     // Futures chain on pu, not on U: U can jump as long as pu matches.

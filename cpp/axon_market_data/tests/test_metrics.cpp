@@ -26,11 +26,11 @@ TEST_F(Metrics, EventsCountAndStampTheTopic) {
     t.on_event(1000, 1050);
     t.on_event(2000, 2010);
     EXPECT_EQ(metric("axon_mds_events_total", {{"symbol", "ETH_USDT_SPOT"}}), 2.0);
-    EXPECT_DOUBLE_EQ(*metric("axon_mds_last_event_timestamp_seconds", {{"symbol", "ETH_USDT_SPOT"}}),
-                     2.010);
+    EXPECT_DOUBLE_EQ(dbl(*metric("axon_mds_last_event_timestamp_seconds", {{"symbol", "ETH_USDT_SPOT"}})),
+                     dbl(2.010));
     const std::map<std::string, std::string> l{{"exchange", "okx"}, {"data_type", "ticker"}};
     EXPECT_EQ(metric("axon_mds_message_age_seconds_count", l), 2.0);
-    EXPECT_NEAR(*metric("axon_mds_message_age_seconds_sum", l), 0.060, 1e-9);
+    EXPECT_NEAR(dbl(*metric("axon_mds_message_age_seconds_sum", l)), dbl(0.060), 1e-9);
 }
 
 // A missing stamp, or a venue clock ahead of ours, would record an age of

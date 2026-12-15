@@ -94,9 +94,9 @@ TEST_F(HyperliquidTest, BookLevelsKeepTheVenuesOrdering) {
     const auto& b = sink.last_book();
     EXPECT_GT(b.bids[0].price, b.bids[1].price);
     EXPECT_LT(b.asks[0].price, b.asks[1].price);
-    EXPECT_NEAR(b.bids[0].price, 2000.0, 1e-9);
-    EXPECT_NEAR(b.asks[0].price, 2000.1, 1e-9);
-    EXPECT_DOUBLE_EQ(b.bids[0].quantity, 1.0);
+    EXPECT_NEAR(dbl(b.bids[0].price), dbl(2000.0), 1e-9);
+    EXPECT_NEAR(dbl(b.asks[0].price), dbl(2000.1), 1e-9);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].quantity), dbl(1.0));
 }
 
 TEST_F(HyperliquidTest, BookIsTruncatedToDepthLevels) {
@@ -132,10 +132,10 @@ TEST_F(HyperliquidTest, BboBecomesATicker) {
     ASSERT_EQ(sink.size(), 1u);
     const auto& t = sink.ticker(0);
     EXPECT_EQ(sink.last().symbol, "ETH_USD_PERP");
-    EXPECT_DOUBLE_EQ(t.best_bid_price, 2000.1);
-    EXPECT_DOUBLE_EQ(t.best_bid_qty, 1.5);
-    EXPECT_DOUBLE_EQ(t.best_ask_price, 2000.2);
-    EXPECT_DOUBLE_EQ(t.best_ask_qty, 2.5);
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_price), dbl(2000.1));
+    EXPECT_DOUBLE_EQ(dbl(t.best_bid_qty), dbl(1.5));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_price), dbl(2000.2));
+    EXPECT_DOUBLE_EQ(dbl(t.best_ask_qty), dbl(2.5));
     EXPECT_EQ(t.timestamp, 1700000000000);
 }
 
@@ -148,9 +148,9 @@ TEST_F(HyperliquidTest, NullBboSideKeepsTheLastValue) {
     A::feed(*a, R"({"channel":"bbo","data":{"coin":"ETH","time":2,"bbo":[null,)"
                 R"({"px":"3","sz":"4","n":1}]}})");
     ASSERT_EQ(sink.size(), 2u);
-    EXPECT_DOUBLE_EQ(sink.ticker(1).best_bid_price, 1.0);
-    EXPECT_DOUBLE_EQ(sink.ticker(1).best_ask_price, 3.0);
-    EXPECT_DOUBLE_EQ(sink.ticker(1).best_ask_qty, 4.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.ticker(1).best_bid_price), dbl(1.0));
+    EXPECT_DOUBLE_EQ(dbl(sink.ticker(1).best_ask_price), dbl(3.0));
+    EXPECT_DOUBLE_EQ(dbl(sink.ticker(1).best_ask_qty), dbl(4.0));
 }
 
 TEST_F(HyperliquidTest, DisconnectForgetsCarriedForwardBbo) {
@@ -160,7 +160,7 @@ TEST_F(HyperliquidTest, DisconnectForgetsCarriedForwardBbo) {
     A::connection_state(*a, false);
     A::feed(*a, R"({"channel":"bbo","data":{"coin":"ETH","time":2,"bbo":[null,)"
                 R"({"px":"3","sz":"4","n":1}]}})");
-    EXPECT_DOUBLE_EQ(sink.ticker(1).best_bid_price, 0.0);
+    EXPECT_DOUBLE_EQ(dbl(sink.ticker(1).best_bid_price), dbl(0.0));
 }
 
 // ===========================================================================
@@ -177,12 +177,12 @@ TEST_F(HyperliquidTest, CandleMapsEveryField) {
     EXPECT_EQ(k.interval, "1m");
     EXPECT_EQ(k.open_time, 1700000000000);
     EXPECT_EQ(k.close_time, 1700000059999);
-    EXPECT_DOUBLE_EQ(k.open, 2000);
-    EXPECT_DOUBLE_EQ(k.close, 2005);
-    EXPECT_DOUBLE_EQ(k.high, 2010);
-    EXPECT_DOUBLE_EQ(k.low, 1990);
-    EXPECT_DOUBLE_EQ(k.volume, 100);
-    EXPECT_DOUBLE_EQ(k.quote_volume, 0);  // not published
+    EXPECT_DOUBLE_EQ(dbl(k.open), dbl(2000));
+    EXPECT_DOUBLE_EQ(dbl(k.close), dbl(2005));
+    EXPECT_DOUBLE_EQ(dbl(k.high), dbl(2010));
+    EXPECT_DOUBLE_EQ(dbl(k.low), dbl(1990));
+    EXPECT_DOUBLE_EQ(dbl(k.volume), dbl(100));
+    EXPECT_DOUBLE_EQ(dbl(k.quote_volume), dbl(0));  // not published
     EXPECT_EQ(k.num_trades, 42);
 }
 

@@ -46,8 +46,9 @@ MarketDataEvent book(std::int64_t seq) {
     s.symbol = "BTC_USDT_PERP";
     s.exchange = "binance_usdt_futures";
     for (int i = 0; i < 20; ++i) {
-        s.bids.push_back({64000.0 - i * 0.1, 0.5 + i});
-        s.asks.push_back({64000.1 + i * 0.1, 0.7 + i});
+        using axon::core::Price;
+        s.bids.push_back({Price::from_double(64000.0 - i * 0.1), Price::from_double(0.5 + i)});
+        s.asks.push_back({Price::from_double(64000.1 + i * 0.1), Price::from_double(0.7 + i)});
     }
     s.sequence = seq;
     MarketDataEvent e;
@@ -90,7 +91,7 @@ void bench_shm(int events, int gap_us) {
         double sink = 0;
         while (!done.load(std::memory_order_acquire) || reader.backlog() > 0) {
             reader.poll([&](const shm::RecordView& v) {
-                sink += v.bids()[0].price + v.asks()[0].price;  // the prices, in hand
+                sink += (v.bids()[0].price + v.asks()[0].price).to_double();  // the prices, in hand
                 latency.push_back(static_cast<double>(shm::steady_ns() - v.event().publish_ns) / 1e3);
             });
         }
