@@ -35,7 +35,6 @@
 #include <string>
 #include <string_view>
 
-#include "axon/core/platform.h"
 
 namespace axon::core {
 

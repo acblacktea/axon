@@ -56,7 +56,7 @@ ctest --test-dir build -j$(nproc)
 
 ## 日志（NanoLog）
 
-两个服务的日志都通过 `cpp/axon_log` 写，底层是 [NanoLog](https://github.com/PlatformLab/NanoLog)。
+两个服务的日志都通过 `cpp/axon_common/log` 写，底层是 [NanoLog](https://github.com/PlatformLab/NanoLog)。
 配置时 CMake 会从 GitHub 下载固定版本的源码（需要联网）；离线构建时，用
 `-DFETCHCONTENT_SOURCE_DIR_NANOLOG=<解压好的同一版本源码>` 指过去即可。
 

@@ -53,7 +53,10 @@ target_include_directories(axon_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(axon_core PUBLIC axon_compiler_flags Threads::Threads)
+# ../axon_common, shared with axon_market_data: core::Decimal (axon::common)
+# and the logging layer (axon::log).
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../axon_common ${CMAKE_BINARY_DIR}/axon_common)
+target_link_libraries(axon_core PUBLIC axon_compiler_flags Threads::Threads axon::common)
 
 # ---------------------------------------------------------------------------
 # axon_models -- domain types + enum<->string tables.
@@ -149,7 +152,7 @@ target_link_libraries(axon_exchanges PUBLIC axon_transport axon_simdjson axon_ne
 # ZMQ control plane. Everything above the protocol layers.
 #
 # This is where the third-party surface widens: yaml-cpp, NanoLog (via
-# ../axon_log), prometheus-cpp and cppzmq all appear here and nowhere below.
+# ../axon_common/log), prometheus-cpp and cppzmq all appear here and nowhere below.
 # The layers underneath stay buildable with nothing but a compiler and OpenSSL, which is
 # what keeps them testable in isolation.
 # ---------------------------------------------------------------------------
@@ -177,8 +180,6 @@ find_package(prometheus-cpp CONFIG REQUIRED)
 find_package(cppzmq REQUIRED)
 find_package(libpqxx REQUIRED)
 
-# Logging layer shared with axon_market_data (NanoLog underneath).
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../axon_log ${CMAKE_BINARY_DIR}/axon_log)
 
 add_library(axon_app
   src/config.cpp

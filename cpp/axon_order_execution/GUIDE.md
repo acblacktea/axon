@@ -80,7 +80,7 @@ Python 策略能连这个引擎**不用改一行代码**——两边的 JSON 控
 | `transport/` | models, nlohmann | 控制面 JSON 编解码、数据面 POD 消息、ZMQ 服务、共享内存桥 |
 | `net/` | core, OpenSSL | 手写 WebSocket、非阻塞 TCP、TLS（memory BIO）、SHA-1/SHA-256/HMAC/base64 |
 | `exchanges/common/` + `exchanges/<交易所>/*_builder`、`*_parser` | transport, simdjson, net | 共用 JSON 工具，以及四家的入站解析和出站构造（`axon_exchanges` 库） |
-| `app/` | 以上全部 + yaml-cpp / NanoLog（`../axon_log`）/ prometheus-cpp / cppzmq / libpqxx | `ems/`、`oms/`、`risk/`、`exchanges/<交易所>/*_ems`、`*_oms`，以及配置、日志、指标、持久化 |
+| `app/` | 以上全部 + yaml-cpp / NanoLog（`../axon_common/log`）/ prometheus-cpp / cppzmq / libpqxx | `ems/`、`oms/`、`risk/`、`exchanges/<交易所>/*_ems`、`*_oms`，以及配置、日志、指标、持久化 |
 
 #### 代码组织：通用服务 + 每家交易所一个目录
 
@@ -217,7 +217,7 @@ socket 上重新鉴权，会得到一个"收订单但不收成交"的半订阅�
 
 需要 CMake ≥ 3.24、C++20 编译器、OpenSSL，以及 yaml-cpp / fmt / prometheus-cpp /
 cppzmq / libpqxx。macOS 上 CMakeLists 会自动去 brew 的前缀里找。日志库 NanoLog 由
-`../axon_log` 在配置时从 GitHub 拉取（离线构建时设 `FETCHCONTENT_SOURCE_DIR_NANOLOG`）。
+`../axon_common/log` 在配置时从 GitHub 拉取（离线构建时设 `FETCHCONTENT_SOURCE_DIR_NANOLOG`）。
 
 ```bash
 # macOS

@@ -7,7 +7,7 @@
 #
 #   nanolog_decompressor decompress logs/engine_2026-12-13.log
 #
-# Used with add_subdirectory(../axon_log axon_log) from each service. The guard
+# Added by ../CMakeLists.txt (axon_common), which each service pulls in. The guard
 # lets two services in one build tree share a single copy.
 if(TARGET axon_log)
   return()
