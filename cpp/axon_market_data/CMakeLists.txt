@@ -78,3 +78,8 @@ target_link_libraries(mds_subscriber PRIVATE
     cppzmq
     simdjson::simdjson
 )
+
+# Local orderbook: flat vector against std::map on a replayed diff stream.
+# Input comes from bench/book_prep.py.
+add_executable(mds_book_bench bench/book_bench.cpp)
+target_link_libraries(mds_book_bench PRIVATE axon_market_data_core)
