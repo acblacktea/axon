@@ -189,8 +189,6 @@ class Engine {
         last_report = now;
         heartbeat();
       }
-
-      axon::core::cpu_pause();
     }
 
     AXON_LOG_INFO(log_, "engine stopping after %" PRIu64 " iterations", iterations);

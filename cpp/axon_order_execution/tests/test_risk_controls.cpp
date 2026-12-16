@@ -138,21 +138,19 @@ TEST_F(SelfTrade, AnAmendIsCheckedAsTheOrderItBecomes) {
             "self_trade");
 }
 
-TEST_F(SelfTrade, AMarketOrderTakesOurSellWhenItIsAtTheTop) {
-  risk.update_reference_price("binance", "BTCUSDT", P("60150"), kNow);  // our ask is below it
+// The book is not visible, so any resting order of ours on the other side
+// refuses a market order -- wherever the reference price is.
+TEST_F(SelfTrade, AMarketOrderIsRefusedWhileWeRestOnTheOtherSide) {
   EXPECT_EQ(code(risk.check_new_order("binance", market(OrderSide::kBuy, "m1"), kNow)),
+            "self_trade");
+  risk.update_reference_price("binance", "BTCUSDT", P("60000"), kNow);  // mid below our ask
+  EXPECT_EQ(code(risk.check_new_order("binance", market(OrderSide::kBuy, "m2"), kNow)),
             "self_trade");
 }
 
-TEST_F(SelfTrade, AMarketOrderPassesWhenOurSellIsAwayFromTheTop) {
-  risk.update_reference_price("binance", "BTCUSDT", P("60000"), kNow);
-  EXPECT_EQ(code(risk.check_new_order("binance", market(OrderSide::kBuy, "m1"), kNow)),
+TEST_F(SelfTrade, AMarketOrderOnOurOwnSideIsFine) {
+  EXPECT_EQ(code(risk.check_new_order("binance", market(OrderSide::kSell, "m1"), kNow)),
             "allowed");
-}
-
-TEST_F(SelfTrade, AMarketOrderWithNoReferenceFailsClosed) {
-  EXPECT_EQ(code(risk.check_new_order("binance", market(OrderSide::kBuy, "m1"), kNow)),
-            "self_trade");
 }
 
 TEST(SelfTradeConfig, CanBeTurnedOff) {

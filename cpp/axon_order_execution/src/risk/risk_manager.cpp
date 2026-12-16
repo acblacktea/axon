@@ -261,7 +261,7 @@ std::optional<RiskRejection> RiskManager::check(
   // A post-only order never takes, so it can never trade with our own.
   if (config_.self_trade_prevention && !post_only) {
     if (auto refused =
-            check_self_trade(exchange, instrument, side, is_limit ? price : std::nullopt, now)) {
+            check_self_trade(exchange, instrument, side, is_limit ? price : std::nullopt)) {
       return refused;
     }
   }
@@ -270,16 +270,13 @@ std::optional<RiskRejection> RiskManager::check(
 }
 
 // Would this order trade against one of our own resting on the other side?
-// A limit order does if its price reaches ours. A market order takes the best
-// price on the book, which we cannot see from here: ours is treated as the
-// best when it is at or through the reference price -- and when there is no
-// fresh reference to compare with, any of ours counts. Fail closed.
+// A limit order does if its price reaches ours. A market order is refused
+// whenever we have any order resting on the other side: the book is not
+// visible here, so whether ours is at the top cannot be told.
 std::optional<RiskRejection> RiskManager::check_self_trade(
     const std::string& exchange, const std::string& instrument, models::OrderSide side,
-    std::optional<core::Price> limit_price, double now) const {
+    std::optional<core::Price> limit_price) const {
   const bool buy = side == models::OrderSide::kBuy;
-  const auto reference = limit_price.has_value() ? std::nullopt
-                                                 : fresh_reference(exchange, instrument, now);
   // Only the other side can be traded against -- which also leaves out the
   // order an amend is changing.
   for (const auto& [_, w] : working_) {
@@ -287,14 +284,8 @@ std::optional<RiskRejection> RiskManager::check_self_trade(
         !w.price.has_value()) {
       continue;
     }
-    bool crosses = false;
-    if (limit_price.has_value()) {
-      crosses = buy ? *limit_price >= *w.price : *limit_price <= *w.price;
-    } else if (reference.has_value()) {
-      crosses = buy ? *w.price <= *reference : *w.price >= *reference;
-    } else {
-      crosses = true;
-    }
+    const bool crosses = !limit_price.has_value() ||
+                         (buy ? *limit_price >= *w.price : *limit_price <= *w.price);
     if (crosses) {
       return RiskRejection{
           "self_trade", std::string(buy ? "buy" : "sell") +

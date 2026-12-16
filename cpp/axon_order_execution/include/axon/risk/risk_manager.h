@@ -242,8 +242,7 @@ class RiskManager {
   std::optional<RiskRejection> check_self_trade(const std::string& exchange,
                                                 const std::string& instrument,
                                                 models::OrderSide side,
-                                                std::optional<core::Price> limit_price,
-                                                double now) const;
+                                                std::optional<core::Price> limit_price) const;
   bool pnl_tracked(const std::string& exchange) const;
   std::optional<core::Price> fresh_reference(const std::string& exchange,
                                              const std::string& instrument,
