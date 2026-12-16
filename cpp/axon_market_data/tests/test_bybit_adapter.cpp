@@ -131,6 +131,37 @@ TEST_F(BybitTest, PublishedDepthIsCapped) {
     EXPECT_EQ(sink.last_book().asks.size(), 2u);
 }
 
+namespace {
+std::string bybit_ladder(int top, int n, int step, const char* qty) {
+    std::string s = "[";
+    for (int i = 0; i < n; ++i)
+        s += (i ? "," : "") + std::string("[\"") + std::to_string(top + i * step) + "\",\"" + qty + "\"]";
+    return s + "]";
+}
+} // namespace
+
+// Depth 60 subscribes orderbook.200, and the local book keeps all 200 levels:
+// a sweep past the published depth uncovers the levels behind it.
+TEST_F(BybitTest, SweepUncoversLevelsKeptFromTheTopicsWindow) {
+    auto a = make(MarketType::Spot, {"ETH_USDT_SPOT"}, {}, {}, 60);
+    A::feed(*a, orderbook("orderbook.200.ETHUSDT", "snapshot", bybit_ladder(1000, 200, -1, "1"), "[]", 1));
+    A::feed(*a, orderbook("orderbook.200.ETHUSDT", "delta", bybit_ladder(1000, 150, -1, "0"), "[]", 2));
+    const auto& b = sink.last_book();
+    ASSERT_EQ(b.bids.size(), 50u);
+    EXPECT_DOUBLE_EQ(dbl(b.bids.front().price), dbl(850.0));
+    EXPECT_DOUBLE_EQ(dbl(b.bids.back().price), dbl(801.0));
+}
+
+// A level pushed out of the window by a better one is trimmed: the venue will
+// not report it again, so keeping it would leave a stale level to resurface.
+TEST_F(BybitTest, LevelPushedOutOfTheWindowDoesNotResurface) {
+    auto a = make(MarketType::Spot, {"ETH_USDT_SPOT"}, {}, {}, 10);
+    A::feed(*a, orderbook("orderbook.50.ETHUSDT", "snapshot", bybit_ladder(100, 50, -1, "1"), "[]", 1));
+    A::feed(*a, orderbook("orderbook.50.ETHUSDT", "delta", R"([["101","1"]])", "[]", 2));
+    A::feed(*a, orderbook("orderbook.50.ETHUSDT", "delta", bybit_ladder(101, 50, -1, "0"), "[]", 3));
+    EXPECT_TRUE(sink.last_book().bids.empty());
+}
+
 TEST_F(BybitTest, DepthAgeIsMeasuredFromTheVenueTs) {
     auto a = make(MarketType::Spot, {"ETH_USDT_SPOT"});
     A::feed(*a, orderbook("orderbook.1000.ETHUSDT", "snapshot", "[]", "[]", 1, now_ms() - 300));

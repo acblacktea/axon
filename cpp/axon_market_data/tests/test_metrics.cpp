@@ -94,7 +94,6 @@ TEST_F(Metrics, ResyncReasonsAreAClosedSet) {
     EXPECT_EQ(to_string(ResyncReason::StreamRestart), "stream_restart");
     EXPECT_EQ(to_string(ResyncReason::Disconnect), "disconnect");
     EXPECT_EQ(to_string(ResyncReason::SnapshotFailed), "snapshot_failed");
-    EXPECT_EQ(to_string(ResyncReason::DepthExhausted), "depth_exhausted");
 
     get_metrics().inc_resync("x", ResyncReason::SequenceGap);
     get_metrics().inc_resync("x", ResyncReason::SequenceGap);

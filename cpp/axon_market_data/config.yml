@@ -78,7 +78,7 @@ exchanges:
   - name: bitget
     # UTA (API v3) public depth. USDT-FUTURES holds crypto AND TradFi perps
     # (TSLA_USDT_PERP, XAU_USDT_PERP, ...) in one symbol space.
-    # depth_levels picks the channel: <=5 books5, <=50 books50, else books (1000).
+    # depth_levels picks the channel: <=5 books5, <=50 books50, else books (1000 levels).
     market_type: usdt_futures   # spot / usdt_futures / coin_futures
     depth_levels: 50
     subscriptions:

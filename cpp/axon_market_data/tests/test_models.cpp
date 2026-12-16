@@ -202,10 +202,65 @@ TEST(OrderbookSide, RawTextFollowsItsLevel) {
     EXPECT_EQ(plain.asks.raw_at(0), "");
 }
 
-TEST(OrderbookTrim, WindowIsTwiceThePublishedDepthButAtLeastFifty) {
-    EXPECT_EQ(book_window(5), 50u);
-    EXPECT_EQ(book_window(25), 50u);
-    EXPECT_EQ(book_window(400), 800u);
+TEST(OrderbookTrim, KeepsTheBestLevelsOfEachSide) {
+    Orderbook b;
+    for (int p = 1; p <= 10; ++p) {
+        b.apply_bid(dec(p), dec(1));
+        b.apply_ask(dec(100 + p), dec(1));
+    }
+    b.trim(3);
+    ASSERT_EQ(b.bids.size(), 3u);
+    ASSERT_EQ(b.asks.size(), 3u);
+    EXPECT_EQ(b.bids.at(2).price, dec(8));
+    EXPECT_EQ(b.asks.at(2).price, dec(103));
+}
+
+// ---------------------------------------------------------------------------
+// MapOrderbook: the untrimmed book behind Binance's full-depth diff stream
+// ---------------------------------------------------------------------------
+
+TEST(MapOrderbook, BidsDescendAndAsksAscend) {
+    MapOrderbook b;
+    for (int p : {98, 100, 99}) b.apply_bid(dec(p), dec(1));
+    for (int p : {103, 101, 102}) b.apply_ask(dec(p), dec(1));
+    const auto s = b.snapshot(10);
+    ASSERT_EQ(s.bids.size(), 3u);
+    EXPECT_EQ(s.bids[0].price, dec(100));
+    EXPECT_EQ(s.bids[2].price, dec(98));
+    EXPECT_EQ(s.asks[0].price, dec(101));
+    EXPECT_EQ(s.asks[2].price, dec(103));
+    EXPECT_EQ(b.bids.at(1).price, dec(99));
+}
+
+TEST(MapOrderbook, ZeroRemovesAndSamePriceReplaces) {
+    MapOrderbook b;
+    b.apply_bid(dec(100), dec(1));
+    b.apply_bid(dec(100), dec(5));
+    EXPECT_EQ(b.bids.size(), 1u);
+    EXPECT_EQ(b.bids.at(0).quantity, dec(5));
+    b.apply_bid(dec(100), dec(0));
+    b.apply_bid(dec(50), dec(0));  // removing an unknown level is a no-op
+    EXPECT_TRUE(b.empty());
+}
+
+TEST(MapOrderbook, KeepsEveryLevelAndPublishesTheTop) {
+    MapOrderbook b;
+    b.symbol   = "BTC_USDT_PERP";
+    b.exchange = "binance_usdt_futures";
+    b.sequence = 7;
+    for (int p = 1; p <= 5000; ++p) b.apply_bid(dec(p), dec(1));
+    EXPECT_EQ(b.bids.size(), 5000u);
+    const auto s = b.snapshot(50);
+    ASSERT_EQ(s.bids.size(), 50u);
+    EXPECT_EQ(s.bids.front().price, dec(5000));
+    EXPECT_EQ(s.bids.back().price, dec(4951));
+    EXPECT_TRUE(s.asks.empty());
+    EXPECT_EQ(s.symbol, "BTC_USDT_PERP");
+    EXPECT_EQ(s.exchange, "binance_usdt_futures");
+    EXPECT_EQ(s.sequence, 7);
+    b.clear();
+    EXPECT_TRUE(b.empty());
+    EXPECT_EQ(b.sequence, 0);
 }
 
 TEST(ParseNumbers, MatchStodAndRejectGarbage) {

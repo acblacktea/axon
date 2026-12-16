@@ -29,8 +29,16 @@ static const char* bitget_name_suffix(MarketType mt) {
     }
 }
 
-// Only books5 / books50 / books (1000) carry more than one level, so a request
-// rounds up to the next one offered.
+// Every depth topic keeps a fixed window at the venue, which pushes whatever
+// enters it. A request rounds up to the cheapest topic deep enough:
+//   books5   5 levels, a full snapshot every push (10ms)
+//   books50  50 levels, snapshot then increments (20ms)
+//   books    1000 levels, snapshot then increments (50ms)
+// "books" is documented as full depth with a per-pair maxDepth, but the live
+// feed carries no maxDepth and holds every pair seen at exactly 1000 levels a
+// side, deleting what its window pushes out (verified 2026-12 on BTC and SOL
+// perps and BTC spot). So it is followed untrimmed, and a book that grows past
+// 1000 is reported rather than cut: see keep_window().
 static const char* bitget_book_topic(size_t wanted) {
     if (wanted <= 5)  return "books5";
     if (wanted <= 50) return "books50";
@@ -221,6 +229,21 @@ void BitgetAdapter::handle_message(simdjson::padded_string_view raw) {
 // Depth
 // ---------------------------------------------------------------------------
 
+void BitgetAdapter::keep_window(Orderbook& book, const std::string& symbol) {
+    const size_t window = bitget_topic_levels(book_topic_);
+    if (book_topic_ != "books") {
+        book.trim(window);
+        return;
+    }
+    if (book.bids.size() <= window && book.asks.size() <= window) return;
+    get_metrics().inc_book_window_overflow(exchange_name_);
+    if (window_overflow_warned_.insert(symbol).second)
+        AXON_LOG_WARN(logger_, "[%s] %s book grew to %zu/%zu levels, past the %zu the venue keeps; "
+                      "it may no longer delete levels its window pushes out",
+                      exchange_name_.c_str(), symbol.c_str(), book.bids.size(), book.asks.size(),
+                      window);
+}
+
 void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
                                  const std::string& symbol, bool is_snapshot) {
     auto data = doc["data"].get_array();
@@ -267,7 +290,7 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
             fresh.timestamp       = ts;
             fresh.local_timestamp = now_ms();
             books_[symbol] = std::move(fresh);
-            books_[symbol].trim(book_window(depth_levels_));
+            keep_window(books_[symbol], symbol);
             emit(DataType::Depth, symbol, "snapshot", books_[symbol].snapshot(depth_levels_));
             continue;
         }
@@ -287,7 +310,7 @@ void BitgetAdapter::handle_books(simdjson::ondemand::document& doc,
         book.sequence        = seq;
         book.timestamp       = ts;
         book.local_timestamp = now_ms();
-        book.trim(book_window(depth_levels_));
+        keep_window(book, symbol);
         emit(DataType::Depth, symbol, "update", book.snapshot(depth_levels_));
     }
 }

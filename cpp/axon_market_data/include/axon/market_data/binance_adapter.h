@@ -95,21 +95,15 @@ private:
     std::unordered_map<std::string, std::string> sym_to_exchange_;
 
     // ----- orderbook state -----
-    std::unordered_map<std::string, Orderbook>                orderbooks_;
+    // Untrimmed: the diff stream has no depth window to trim to. See
+    // MapOrderbook.
+    std::unordered_map<std::string, MapOrderbook>             orderbooks_;
     std::unordered_map<std::string, int64_t>                  last_update_ids_;
     std::set<std::string>                                     syncing_;
     // Symbols holding a fresh REST snapshot that no diff event has chained onto
     // yet. Their next live event is validated with Binance's join condition
     // rather than the steady-state one.
     std::set<std::string>                                     awaiting_first_;
-    // Depth backstop. The diff stream never re-sends a level that does not
-    // change, so once a sweep eats past every level we kept, the published
-    // book stays short. A book that has been full and falls below the
-    // published depth is re-seeded from REST, at most once per cooldown.
-    std::set<std::string>                                     full_books_;
-    std::unordered_map<std::string, double>                   last_refill_;
-    static constexpr double kRefillCooldownSeconds = 5.0;
-    bool needs_refill(const std::string& exchange_symbol, const Orderbook& ob);
     std::unordered_map<std::string, std::vector<std::string>> event_buffers_;
 
     // Futures carry "pu" and join the snapshot one id earlier than spot.

@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <variant>
 #include <vector>
 
@@ -79,7 +83,9 @@ struct PriceLevel {
 };
 
 // ---------------------------------------------------------------------------
-// Orderbook (mutable, maintained locally) — shared by every exchange adapter
+// Orderbook (mutable, maintained locally) — for venues whose channel keeps a
+// fixed depth window (OKX, Bybit, Bitget). Binance has no window and uses
+// MapOrderbook below.
 // ---------------------------------------------------------------------------
 
 struct OrderbookSnapshot;
@@ -87,8 +93,8 @@ struct OrderbookSnapshot;
 // One side of a local book: a flat array kept sorted with the BEST level at
 // the back (bids ascending, asks descending). Nearly every change lands within
 // a few levels of the touch, so inserts and erases there move only the tail
-// of the array, and books are trimmed to a small window, so the whole side is
-// a few cache lines -- no per-level allocation, no pointer chasing as in a
+// of the array, and books are trimmed to the venue's window (50 to 400
+// levels), so the whole side is a few cache lines -- no per-level allocation, no pointer chasing as in a
 // std::map. Index 0 of at()/raw_at() is the best level.
 template <bool IsBid>
 class BookSide {
@@ -189,11 +195,12 @@ struct Orderbook {
         asks.set(price, quantity, std::move(raw));
     }
 
-    // Drop everything past the first `keep` levels on each side. Deep levels
-    // are not trustworthy anyway (the initial snapshot only covered a window,
-    // so a level out there that never changed is simply missing), and a full-
-    // depth diff stream would otherwise grow the book for as long as the
-    // process runs.
+    // Drop everything past the first `keep` levels on each side. Called with
+    // the depth of the venue channel the book follows: the venue maintains
+    // exactly that many levels and pushes whatever enters its window, but does
+    // not promise to delete a level its window pushed out. Trimming to the same
+    // depth keeps the local book the venue's window, never a stale level past
+    // it that could resurface after the levels in front of it are taken.
     void trim(size_t keep) {
         bids.trim(keep);
         asks.trim(keep);
@@ -253,13 +260,6 @@ struct OrderbookSnapshot {
     int64_t               local_timestamp = 0;
 };
 
-// How many levels per side a local book keeps: twice what is published, so a
-// level eaten at the top is replaced from known data, and never fewer than 50
-// (OKX checksums the top 25; Binance's smallest snapshot holds 50).
-inline size_t book_window(size_t published) {
-    return published * 2 > 50 ? published * 2 : 50;
-}
-
 inline OrderbookSnapshot Orderbook::snapshot(size_t depth) const {
     OrderbookSnapshot snap;
     snap.symbol          = symbol;
@@ -271,6 +271,92 @@ inline OrderbookSnapshot Orderbook::snapshot(size_t depth) const {
     snap.local_timestamp = local_timestamp;
     return snap;
 }
+
+// ---------------------------------------------------------------------------
+// Untrimmed book for a full-depth diff stream (Binance)
+// ---------------------------------------------------------------------------
+//
+// A venue with no depth window -- Binance's @depth reports a change at any
+// price -- leaves nothing to trim to: every level the stream mentions is kept.
+// The book therefore grows past the snapshot to every price the stream has
+// ever touched, which is what a tree is for. A flat array is the wrong shape
+// here: a deep insert moves every level in front of it, so its cost grows with
+// the book (see bench/book_bench.cpp: past ~5k levels a sorted vector loses to
+// this, and at 100k its worst frame takes milliseconds).
+//
+// Levels past the REST snapshot that have not changed since are missing, not
+// wrong -- so the deep end has holes. Near the touch they fill within about a
+// second, because nearly every level there changes and is re-sent; the deep
+// end does not, and is not meant to be read.
+template <bool IsBid>
+class MapBookSide {
+public:
+    size_t size() const { return lv_.size(); }
+    bool   empty() const { return lv_.empty(); }
+
+    // i-th best level, 0 = best. Walks the tree: fine for the top, not for
+    // indexing deep into the book.
+    PriceLevel at(size_t i) const {
+        auto it = lv_.begin();
+        std::advance(it, static_cast<std::ptrdiff_t>(i));
+        return PriceLevel{it->first, it->second};
+    }
+
+    // Zero quantity removes the level.
+    void set(Price price, Qty quantity) {
+        if (quantity.is_zero()) lv_.erase(price);
+        else                    lv_.insert_or_assign(price, quantity);
+    }
+
+    void clear() { lv_.clear(); }
+
+    std::vector<PriceLevel> top(size_t n) const {
+        std::vector<PriceLevel> out;
+        out.reserve(n < lv_.size() ? n : lv_.size());
+        for (auto it = lv_.begin(); it != lv_.end() && out.size() < n; ++it)
+            out.push_back(PriceLevel{it->first, it->second});
+        return out;
+    }
+
+private:
+    // Best first: bids descending, asks ascending.
+    using Compare = std::conditional_t<IsBid, std::greater<Price>, std::less<Price>>;
+    std::map<Price, Qty, Compare> lv_;
+};
+
+struct MapOrderbook {
+    std::string symbol;   // unified symbol
+    std::string exchange;
+    MapBookSide<true>  bids;
+    MapBookSide<false> asks;
+    int64_t sequence        = 0;
+    int64_t timestamp       = 0;
+    int64_t local_timestamp = 0;
+
+    void apply_bid(Price price, Qty quantity) { bids.set(price, quantity); }
+    void apply_ask(Price price, Qty quantity) { asks.set(price, quantity); }
+
+    void clear() {
+        bids.clear();
+        asks.clear();
+        sequence  = 0;
+        timestamp = 0;
+    }
+
+    bool empty() const { return bids.empty() && asks.empty(); }
+
+    OrderbookSnapshot snapshot(size_t depth) const {
+        OrderbookSnapshot snap;
+        snap.symbol          = symbol;
+        snap.exchange        = exchange;
+        snap.bids            = bids.top(depth);
+        snap.asks            = asks.top(depth);
+        snap.sequence        = sequence;
+        snap.timestamp       = timestamp;
+        snap.local_timestamp = local_timestamp;
+        return snap;
+    }
+};
 
 // ---------------------------------------------------------------------------
 // Ticker (bookTicker)

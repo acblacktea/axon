@@ -288,7 +288,8 @@ void BybitAdapter::handle_orderbook(simdjson::ondemand::document& doc,
         ob.local_timestamp = now_ms();
     }
 
-    books_[symbol].trim(book_window(depth_levels_));
+    // The venue keeps exactly book_depth_ levels; keep the same window.
+    books_[symbol].trim(static_cast<size_t>(book_depth_));
     emit(DataType::Depth, symbol, is_snapshot ? "snapshot" : "update",
          books_[symbol].snapshot(depth_levels_));
 }

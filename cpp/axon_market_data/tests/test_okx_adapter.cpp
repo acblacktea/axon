@@ -108,6 +108,23 @@ TEST_F(OkxTest, UpdateChainingOnPrevSeqIdIsApplied) {
     EXPECT_DOUBLE_EQ(dbl(b.asks[0].price), dbl(2000.4));
 }
 
+// books keeps 400 levels at the venue and locally, whatever is published: a
+// sweep through the top uncovers levels well past the published depth.
+TEST_F(OkxTest, SweepUncoversLevelsKeptFromTheFourHundredLevelWindow) {
+    auto ladder = [](int top, int n, int step, const char* qty) {
+        std::string s = "[";
+        for (int i = 0; i < n; ++i)
+            s += (i ? "," : "") + std::string("[\"") + std::to_string(top + i * step) + "\",\"" + qty + "\",\"0\",\"1\"]";
+        return s + "]";
+    };
+    auto a = make({"ETH_USDT_SPOT"}, {}, {}, 20);
+    A::feed(*a, books("snapshot", "ETH-USDT", "[]", ladder(1000, 400, -1, "1"), -1, 100));
+    A::feed(*a, books("update", "ETH-USDT", "[]", ladder(1000, 300, -1, "0"), 100, 101));
+    const auto& b = sink.last_book();
+    ASSERT_EQ(b.bids.size(), 20u);
+    EXPECT_DOUBLE_EQ(dbl(b.bids.front().price), dbl(700.0));
+}
+
 // seqId == prevSeqId with no levels is OKX's "nothing changed" heartbeat.
 TEST_F(OkxTest, KeepAliveUpdateIsAccepted) {
     auto a = make({"ETH_USDT_SPOT"});

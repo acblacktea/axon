@@ -40,7 +40,6 @@ enum class ResyncReason {
     StreamRestart,     // the venue restarted its own sequence
     Disconnect,        // the socket dropped, so the local book is gone
     SnapshotFailed,    // the REST snapshot call itself failed
-    DepthExhausted,    // a sweep ate through every level we knew past the published depth
 };
 
 std::string_view to_string(ResyncReason reason);
@@ -140,6 +139,11 @@ public:
     // --- orderbook health ---------------------------------------------------
     void inc_resync(const std::string& exchange, ResyncReason reason);
     void inc_checksum_failure(const std::string& exchange);
+    // A book that grew past the window its venue channel is observed to keep
+    // (Bitget's full-depth "books": 1000 levels a side, held there by the
+    // venue's own deletes). Not trimmed, so a change in the venue's behaviour
+    // shows up here instead of being silently corrected. Should be zero.
+    void inc_book_window_overflow(const std::string& exchange);
     void observe_rest_snapshot(const std::string& exchange, double seconds);
     void inc_rest_snapshot_failure(const std::string& exchange);
 

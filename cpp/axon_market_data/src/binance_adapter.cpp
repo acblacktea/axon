@@ -20,22 +20,11 @@ struct Endpoints {
 
 // The REST snapshot only seeds the book; the diff stream then reports just the
 // levels that change, so a level deeper than the snapshot stays invisible until
-// it moves. Seeding at exactly `depth_levels` therefore lets the published book
-// erode below it, and the snapshot is a one-off per sync — so ask for double
-// the headroom, capped at what the venue allows.
-//
-// Spot accepts any limit up to 5000; the futures endpoints reject anything
-// outside their fixed ladder (limit=400 -> "-4021 400 is not valid depth limit").
-static int rest_depth_limit_for(MarketType mt, size_t wanted) {
-    const size_t with_headroom = wanted * 2;
-
-    if (mt == MarketType::Spot)
-        return static_cast<int>(std::clamp<size_t>(with_headroom, 5, 5000));
-
-    for (int allowed : {5, 10, 20, 50, 100, 500, 1000})
-        if (with_headroom <= static_cast<size_t>(allowed)) return allowed;
-    return 1000;
-}
+// it moves. Near the touch that is about a second -- nearly every level there
+// changes -- so the snapshot only has to reach comfortably past the published
+// depth, and is always taken at 1000 levels: the futures maximum, and on spot
+// the largest snapshot before the request weight jumps from 50 to 250.
+static constexpr int kSnapshotLimit = 1000;
 
 static const Endpoints& endpoints_for(MarketType mt) {
     static const Endpoints spot         {"stream.binance.com", "9443", "api.binance.com",  "/api/v3/depth"};
@@ -67,7 +56,7 @@ BinanceAdapter::BinanceAdapter(net::io_context& ioc,
     };
 
     depth_levels_     = cfg_.depth_levels;
-    rest_depth_limit_ = rest_depth_limit_for(cfg_.market_type, cfg_.depth_levels);
+    rest_depth_limit_ = kSnapshotLimit;
 
     auto& ep    = endpoints_for(cfg_.market_type);
     rest_host_  = ep.rest_host;
@@ -334,18 +323,7 @@ void BinanceAdapter::handle_depth_update(simdjson::ondemand::document& doc,
 
     last_update_ids_[symbol] = final_update_id;
 
-    ob.trim(book_window(depth_levels_));
     emit(DataType::Depth, symbol, "update", ob.snapshot(depth_levels_));
-
-    // Publish first: the top of the book is still right, only its tail is
-    // missing. The re-seed then pauses this symbol for one REST round trip.
-    if (needs_refill(symbol, ob)) {
-        AXON_LOG_WARN(logger_, "[%s] %s book fell to %zu/%zu levels (wanted %zu); re-seeding from REST",
-                      exchange_name_.c_str(), symbol.c_str(), ob.bids.size(), ob.asks.size(),
-                      depth_levels_);
-        get_metrics().inc_resync(exchange_name_, ResyncReason::DepthExhausted);
-        schedule_sync(symbol);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -411,23 +389,6 @@ void BinanceAdapter::schedule_sync(std::string exchange_symbol) {
     net::co_spawn(ioc_, sync_orderbook(std::move(exchange_symbol)), net::detached);
 }
 
-bool BinanceAdapter::needs_refill(const std::string& exchange_symbol, const Orderbook& ob) {
-    const bool full = ob.bids.size() >= depth_levels_ && ob.asks.size() >= depth_levels_;
-    if (full) {
-        full_books_.insert(exchange_symbol);
-        return false;
-    }
-    // A thin market that never filled the depth is not a sweep.
-    if (!full_books_.contains(exchange_symbol)) return false;
-
-    const double now = steady_seconds();
-    auto [it, first] = last_refill_.try_emplace(exchange_symbol, now);
-    if (!first && now - it->second < kRefillCooldownSeconds) return false;
-    it->second = now;
-    full_books_.erase(exchange_symbol);
-    return true;
-}
-
 net::awaitable<void> BinanceAdapter::retry_sync(std::string exchange_symbol) {
     net::steady_timer timer(ioc_);
     timer.expires_after(std::chrono::seconds(1));
@@ -461,7 +422,7 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
 
         int64_t snapshot_update_id = doc["lastUpdateId"].get_int64().value();
 
-        Orderbook ob;
+        MapOrderbook ob;
         ob.symbol   = to_unified_symbol(exchange_symbol);
         ob.exchange = exchange_name_;
 
@@ -601,7 +562,6 @@ net::awaitable<void> BinanceAdapter::sync_orderbook(std::string exchange_symbol)
         syncing_.erase(exchange_symbol);
 
         auto& synced_ob = orderbooks_[exchange_symbol];
-        synced_ob.trim(book_window(depth_levels_));
         emit(DataType::Depth, exchange_symbol, "snapshot",
              synced_ob.snapshot(depth_levels_));
 

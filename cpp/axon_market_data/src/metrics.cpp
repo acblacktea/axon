@@ -47,7 +47,6 @@ std::string_view to_string(ResyncReason reason) {
     case ResyncReason::StreamRestart:    return "stream_restart";
     case ResyncReason::Disconnect:       return "disconnect";
     case ResyncReason::SnapshotFailed:   return "snapshot_failed";
-    case ResyncReason::DepthExhausted:   return "depth_exhausted";
     }
     return "unknown";
 }
@@ -103,6 +102,7 @@ struct MetricsClient::Impl {
 
     prometheus::Family<prometheus::Counter>*   resync            = nullptr;
     prometheus::Family<prometheus::Counter>*   checksum_failure  = nullptr;
+    prometheus::Family<prometheus::Counter>*   window_overflow   = nullptr;
     prometheus::Family<prometheus::Histogram>* rest_snapshot     = nullptr;
     prometheus::Family<prometheus::Counter>*   rest_failure      = nullptr;
 
@@ -174,6 +174,11 @@ struct MetricsClient::Impl {
                                 .Name("axon_mds_checksum_failure_total")
                                 .Help("Venue checksum disagreed with the local book")
                                 .Register(*registry);
+        window_overflow = &prometheus::BuildCounter()
+                               .Name("axon_mds_book_window_overflow_total")
+                               .Help("Frames after which a book held more levels than its "
+                                     "venue channel keeps")
+                               .Register(*registry);
         rest_snapshot = &prometheus::BuildHistogram()
                              .Name("axon_mds_rest_snapshot_duration_seconds")
                              .Help("REST orderbook snapshot round trip")
@@ -313,6 +318,11 @@ void MetricsClient::inc_resync(const std::string& exchange, ResyncReason reason)
 void MetricsClient::inc_checksum_failure(const std::string& exchange) {
     AXON_GUARD();
     impl_->checksum_failure->Add({{"exchange", exchange}}).Increment();
+}
+
+void MetricsClient::inc_book_window_overflow(const std::string& exchange) {
+    AXON_GUARD();
+    impl_->window_overflow->Add({{"exchange", exchange}}).Increment();
 }
 
 void MetricsClient::observe_rest_snapshot(const std::string& exchange,

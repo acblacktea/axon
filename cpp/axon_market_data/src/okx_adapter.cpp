@@ -45,8 +45,8 @@ OkxAdapter::OkxAdapter(net::io_context& ioc,
     // A shallow request gets the cheap channel: books5 carries 5 levels per
     // message instead of 400, which is two orders of magnitude less traffic.
     book_channel_ = (cfg_.depth_levels <= BOOKS5_LEVELS) ? "books5" : "books";
-    depth_levels_ = std::min<size_t>(cfg_.depth_levels,
-                                     (book_channel_ == std::string("books5")) ? BOOKS5_LEVELS : 400);
+    book_depth_   = (book_channel_ == std::string("books5")) ? BOOKS5_LEVELS : BOOKS_LEVELS;
+    depth_levels_ = std::min<size_t>(cfg_.depth_levels, book_depth_);
 
     // OKX exposes every instrument type on one endpoint; the instId carries
     // the market type, so there is no per-market host to pick.
@@ -336,7 +336,7 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
             }
 
             books_[inst_id] = std::move(fresh);
-            books_[inst_id].trim(book_window(depth_levels_));
+            books_[inst_id].trim(book_depth_);
             emit(DataType::Depth, inst_id, "snapshot",
                  books_[inst_id].snapshot(depth_levels_));
             continue;
@@ -368,7 +368,7 @@ void OkxAdapter::handle_books(simdjson::ondemand::document& doc,
             return;
         }
 
-        book.trim(book_window(depth_levels_));
+        book.trim(book_depth_);
         emit(DataType::Depth, inst_id, "update", book.snapshot(depth_levels_));
     }
 }

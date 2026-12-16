@@ -116,27 +116,19 @@ TEST_F(BinanceTest, EveryConfiguredTopicIsDeclaredAsASubscription) {
 }
 
 // The diff stream only reports levels that change, so a level deeper than the
-// snapshot stays invisible until it moves. The adapter asks for twice the
-// published depth, within what each endpoint accepts.
-TEST_F(BinanceTest, SpotSnapshotLimitIsDoubledAndClamped) {
-    EXPECT_EQ(A::rest_limit(*make(MarketType::Spot, {}, {}, {}, 400)), 800);
-    EXPECT_EQ(A::rest_limit(*make(MarketType::Spot, {}, {}, {}, 1)), 5);
-    EXPECT_EQ(A::rest_limit(*make(MarketType::Spot, {}, {}, {}, 4000)), 5000);
-}
-
-// Futures reject anything off their fixed ladder: limit=400 returns -4021.
-TEST_F(BinanceTest, FuturesSnapshotLimitRoundsUpToTheAcceptedLadder) {
-    EXPECT_EQ(A::rest_limit(*make(MarketType::UsdtFutures, {}, {}, {}, 2)), 5);
-    EXPECT_EQ(A::rest_limit(*make(MarketType::UsdtFutures, {}, {}, {}, 20)), 50);
-    EXPECT_EQ(A::rest_limit(*make(MarketType::UsdtFutures, {}, {}, {}, 200)), 500);
-    EXPECT_EQ(A::rest_limit(*make(MarketType::UsdtFutures, {}, {}, {}, 400)), 1000);
-    EXPECT_EQ(A::rest_limit(*make(MarketType::CoinFutures, {}, {}, {}, 5000)), 1000);
+// snapshot stays invisible until it moves. The snapshot is always the deepest
+// futures accepts, 1000 -- also the largest spot serves at weight 50 -- however
+// shallow the published depth.
+TEST_F(BinanceTest, SnapshotIsAlwaysAThousandLevels) {
+    for (auto mt : {MarketType::Spot, MarketType::UsdtFutures, MarketType::CoinFutures})
+        for (size_t depth : {1u, 20u, 400u, 5000u})
+            EXPECT_EQ(A::rest_limit(*make(mt, {}, {}, {}, depth)), 1000) << depth;
 }
 
 TEST_F(BinanceTest, SnapshotIsRequestedFromTheMarketsOwnEndpoint) {
     struct Case { MarketType mt; const char* sym; const char* host; const char* target; };
     for (auto c : {Case{MarketType::Spot, "ETHUSDT", "api.binance.com",
-                        "/api/v3/depth?symbol=ETHUSDT&limit=800"},
+                        "/api/v3/depth?symbol=ETHUSDT&limit=1000"},
                    Case{MarketType::UsdtFutures, "ETHUSDT", "fapi.binance.com",
                         "/fapi/v1/depth?symbol=ETHUSDT&limit=1000"},
                    Case{MarketType::CoinFutures, "BTCUSD", "dapi.binance.com",
@@ -472,33 +464,34 @@ std::string ladder(int top, int n, int step, bool remove = false) {
 }
 } // namespace
 
-// Depth 10 keeps 50 levels. A sweep of 45 bids leaves 5: the diff stream will
-// never re-send the levels past 50, so the book is re-seeded from REST.
-TEST_F(BinanceTest, SweepPastTheKeptLevelsReseedsTheBook) {
+// The book is never trimmed: Binance has no depth window to trim to. A sweep
+// through the top of the book uncovers the levels behind it from the snapshot,
+// without going back to REST.
+TEST_F(BinanceTest, SweepUncoversLevelsPastThePublishedDepth) {
     auto a = make(MarketType::UsdtFutures, {"ETH_USDT_PERP"}, {}, {}, 10);
     sync(*a, "ETHUSDT", 100, ladder(1000, 60, -1), ladder(1001, 60, 1));
-    A::feed(*a, depth_update("ETHUSDT", 100, 104, "[]", "[]", 99));  // full: arms the backstop
-    ASSERT_EQ(rest->targets.size(), 1u);
+    A::feed(*a, depth_update("ETHUSDT", 100, 104, "[]", "[]", 99));
 
     A::feed(*a, depth_update("ETHUSDT", 105, 106, ladder(1000, 45, -1, true), "[]", 104));
-    EXPECT_EQ(sink.last_book().bids.size(), 5u);  // still published, top intact
-    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids.front().price), dbl(955.0));
-
-    // ...and re-seeded: the fresh snapshot is full again.
-    rest->bodies.push_back(snapshot_body(110, ladder(955, 60, -1), ladder(1001, 60, 1)));
-    drain(ioc);
-    EXPECT_EQ(rest->targets.size(), 2u);
-    EXPECT_EQ(sink.last_book().bids.size(), 10u);
-    EXPECT_EQ(metric("axon_mds_orderbook_resync_total", {{"exchange", "binance_usdt_futures"},
-                                                         {"reason", "depth_exhausted"}}), 1.0);
+    const auto& b = sink.last_book();
+    ASSERT_EQ(b.bids.size(), 10u);
+    EXPECT_DOUBLE_EQ(dbl(b.bids.front().price), dbl(955.0));
+    EXPECT_DOUBLE_EQ(dbl(b.bids.back().price), dbl(946.0));
+    EXPECT_EQ(rest->targets.size(), 1u);  // no second snapshot
 }
 
-// A market that never had the depth is thin, not swept.
-TEST_F(BinanceTest, ThinBookIsNotReseeded) {
-    auto a = make(MarketType::UsdtFutures, {"ETH_USDT_PERP"}, {}, {}, 10);
+// A level past the snapshot that the stream reports is kept, and surfaces once
+// the levels in front of it are gone.
+TEST_F(BinanceTest, LevelDeeperThanTheSnapshotIsKept) {
+    auto a = make(MarketType::UsdtFutures, {"ETH_USDT_PERP"}, {}, {}, 3);
     sync(*a, "ETHUSDT", 100, ladder(1000, 5, -1), ladder(1001, 5, 1));
-    A::feed(*a, depth_update("ETHUSDT", 100, 104, ladder(1000, 2, -1, true), "[]", 99));
-    EXPECT_EQ(rest->targets.size(), 1u);
+    A::feed(*a, depth_update("ETHUSDT", 100, 104, R"([["900","7"]])", "[]", 99));
+    A::feed(*a, depth_update("ETHUSDT", 105, 106, ladder(1000, 5, -1, true), "[]", 104));
+
+    const auto& b = sink.last_book();
+    ASSERT_EQ(b.bids.size(), 1u);
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].price), dbl(900.0));
+    EXPECT_DOUBLE_EQ(dbl(b.bids[0].quantity), dbl(7.0));
 }
 
 // ===========================================================================

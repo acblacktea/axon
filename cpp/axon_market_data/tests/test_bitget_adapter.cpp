@@ -62,7 +62,7 @@ TEST_F(BitgetTest, SubscribeArgumentNamesInstTypeTopicAndSymbol) {
               R"({"instType":"spot","topic":"books50","symbol":"BTCUSDT"})");
 }
 
-// Only books5, books50 and books (1000) exist; a request rounds up.
+// books5, books50 and books (1000 levels); a request rounds up.
 TEST_F(BitgetTest, DepthRoundsUpToAnOfferedTopic) {
     struct Case { size_t want; const char* topic; size_t published; };
     for (auto c : {Case{1, "books5", 1}, Case{5, "books5", 5}, Case{6, "books50", 6},
@@ -174,6 +174,61 @@ TEST_F(BitgetTest, PublishedDepthIsCapped) {
     ASSERT_EQ(sink.size(), 1u);
     EXPECT_EQ(sink.last_book().bids.size(), 2u);
     EXPECT_EQ(sink.last_book().asks.size(), 2u);
+}
+
+// The local book keeps exactly the topic's 50 levels, whatever is published:
+// a sweep uncovers levels past the published depth, and a level pushed out of
+// the window by a better one is dropped rather than left to resurface.
+TEST_F(BitgetTest, BookFollowsTheTopicsWindowNotThePublishedDepth) {
+    auto ladder = [](int top, int n, int step, const char* qty) {
+        std::string s = "[";
+        for (int i = 0; i < n; ++i)
+            s += (i ? "," : "") + std::string("[\"") + std::to_string(top + i * step) + "\",\"" + qty + "\"]";
+        return s + "]";
+    };
+    auto a = make(MarketType::UsdtFutures, {"BTC_USDT_PERP"}, 10);
+    A::feed(*a, books("books50", "BTCUSDT", "snapshot", ladder(100, 50, -1, "1"), "[]", 1, 0));
+    // 101 enters at the top and pushes 51 out of the venue's window.
+    A::feed(*a, books("books50", "BTCUSDT", "update", R"([["101","1"]])", "[]", 2, 1));
+    // Every level from 101 down to 52 is taken.
+    A::feed(*a, books("books50", "BTCUSDT", "update", ladder(101, 50, -1, "0"), "[]", 3, 2));
+    EXPECT_TRUE(sink.last_book().bids.empty());  // 51 was trimmed, not kept
+}
+
+namespace {
+std::string bitget_ladder(int top, int n, int step, const char* qty) {
+    std::string s = "[";
+    for (int i = 0; i < n; ++i)
+        s += (i ? "," : "") + std::string("[\"") + std::to_string(top + i * step) + "\",\"" + qty + "\"]";
+    return s + "]";
+}
+} // namespace
+
+// "books" is followed untrimmed: the venue holds it at 1000 levels itself.
+TEST_F(BitgetTest, FullDepthTopicWithinItsWindowIsNotReported) {
+    auto a = make(MarketType::UsdtFutures, {"BTC_USDT_PERP"}, 200);
+    A::feed(*a, books("books", "BTCUSDT", "snapshot", bitget_ladder(5000, 1000, -1, "1"), "[]", 1, 0));
+    // The venue's own bookkeeping: 5001 enters, 4001 is pushed out and deleted.
+    A::feed(*a, books("books", "BTCUSDT", "update", R"([["5001","1"],["4001","0"]])", "[]", 2, 1));
+    EXPECT_EQ(sink.last_book().bids.size(), 200u);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[0].price), dbl(5001.0));
+    EXPECT_FALSE(metric("axon_mds_book_window_overflow_total", {{"exchange", "bitget_usdt_futures"}}).has_value());
+}
+
+// If the venue stops deleting what its window pushes out, the book outgrows
+// 1000 levels. That is reported, once in the log and on every frame in the
+// counter, rather than trimmed away.
+TEST_F(BitgetTest, FullDepthTopicPastItsWindowIsReportedNotTrimmed) {
+    auto a = make(MarketType::UsdtFutures, {"BTC_USDT_PERP"}, 200);
+    A::feed(*a, books("books", "BTCUSDT", "snapshot", bitget_ladder(5000, 1000, -1, "1"), "[]", 1, 0));
+    A::feed(*a, books("books", "BTCUSDT", "update", R"([["5001","1"]])", "[]", 2, 1));
+    A::feed(*a, books("books", "BTCUSDT", "update", R"([["5002","1"]])", "[]", 3, 2));
+    EXPECT_EQ(metric("axon_mds_book_window_overflow_total", {{"exchange", "bitget_usdt_futures"}}), 2.0);
+    EXPECT_EQ(log.count_containing("past the 1000 the venue keeps"), 1u);
+    // Untrimmed: sweeping the top 1001 levels still leaves 4001 standing.
+    A::feed(*a, books("books", "BTCUSDT", "update", bitget_ladder(5002, 1001, -1, "0"), "[]", 4, 3));
+    ASSERT_EQ(sink.last_book().bids.size(), 1u);
+    EXPECT_DOUBLE_EQ(dbl(sink.last_book().bids[0].price), dbl(4001.0));
 }
 
 TEST_F(BitgetTest, VenueTimestampIsCarried) {

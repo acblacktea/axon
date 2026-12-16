@@ -96,11 +96,13 @@ private:
 
     simdjson::ondemand::parser json_parser_;
 
-    size_t      depth_levels_ = 400;
+    size_t      depth_levels_ = 400;  // published
+    size_t      book_depth_   = 400;  // the channel's window, kept locally
     const char* book_channel_  = "books";
 
     // books5 serves 5 levels; books serves 400. Nothing in between exists.
     static constexpr size_t BOOKS5_LEVELS = 5;
+    static constexpr size_t BOOKS_LEVELS  = 400;
 
     static constexpr size_t CHECKSUM_LEVELS = 25;
 };

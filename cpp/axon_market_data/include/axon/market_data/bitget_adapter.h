@@ -25,6 +25,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -71,6 +72,9 @@ private:
 
     // ----- message handling -----
     void handle_message(simdjson::padded_string_view raw);
+    // Trims books5 / books50 to their window; leaves "books" untrimmed and
+    // reports it if it outgrows the 1000 levels the venue keeps.
+    void keep_window(Orderbook& book, const std::string& symbol);
     void handle_books(simdjson::ondemand::document& doc, const std::string& symbol,
                       bool is_snapshot);
 
@@ -88,6 +92,9 @@ private:
     std::vector<std::string> book_symbols_; // exchange symbols subscribed for depth
 
     std::unordered_map<std::string, Orderbook> books_;
+    // Symbols already warned about outgrowing the "books" window: the warning
+    // is logged once, the counter counts every frame.
+    std::set<std::string>                      window_overflow_warned_;
 
     simdjson::ondemand::parser json_parser_;
 
